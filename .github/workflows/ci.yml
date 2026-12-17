@@ -1,0 +1,220 @@
+name: CI
+
+# Every push and pull request runs the quality gate (`cargo xtask ci`: rustfmt, clippy, all tests)
+# on Windows, Linux and macOS, checks the WebAssembly build and packages the crates for crates.io.
+# A push to main then runs semantic-release: it derives the next version from the Conventional
+# Commits since the last `v*` tag, updates CHANGELOG.md, Cargo.toml and Cargo.lock, commits and
+# tags the release and creates a draft GitHub release. The build jobs compile the tagged commit on
+# every platform and attach the archives (app `rudi` and command line `rudi-cli`) and a CycloneDX
+# SBOM per program; once all of them are attached, the release is published and the crates
+# rudi-git and rudi-git-native are published on crates.io.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Libraries of the Tauri app on Linux (WebKitGTK).
+  TAURI_LINUX_DEPS: libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+
+# A newer push to a PR branch cancels its older run; every push to main runs to the end.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest }
+          - { name: linux, os: ubuntu-latest }
+          - { name: macos, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Tauri prerequisites (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $TAURI_LINUX_DEPS
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask ci
+
+  # rudi-git must stay free of I/O and build for WebAssembly (VS Code extension), and the crates
+  # for crates.io must package and build on their own.
+  crates:
+    name: wasm and packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask wasm
+      - run: cargo xtask package
+
+  release:
+    name: semantic-release
+    needs: [test, crates]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # One release at a time; a run that is behind origin/main is refused by semantic-release.
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      contents: write # release commit, tag and GitHub release
+      issues: write # comments on released issues
+      pull-requests: write # comments on released pull requests
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # all tags and commits for the version calculation
+          persist-credentials: false # semantic-release pushes with GITHUB_TOKEN itself
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable # for `cargo xtask set-version`
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - id: release
+        run: npx semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: release
+    if: needs.release.outputs.version != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: windows-x64, os: windows-latest }
+          # The oldest supported runner, so the programs also run on older glibc versions.
+          - { target: linux-x64, os: ubuntu-22.04 }
+          - { target: macos-arm64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: write # upload release assets
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v${{ needs.release.outputs.version }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tauri prerequisites (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $TAURI_LINUX_DEPS
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      # Release build of `rudi` (app) and `rudi-cli` into dist/, with README, CHANGELOG and licenses.
+      - run: cargo xtask dist
+      # CycloneDX SBOM per program (dependencies of this platform) into dist/.
+      - run: cargo xtask sbom
+      - name: Package and upload
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="rudi-${VERSION}-${TARGET}"
+          mv dist "$name"
+          if [ "$RUNNER_OS" = Windows ]; then
+            archive="$name.zip"
+            7z a -tzip "$archive" "$name" > /dev/null
+            sha256sum "$archive" > "$archive.sha256"
+          else
+            archive="$name.tar.gz"
+            tar -czf "$archive" "$name"
+            shasum -a 256 "$archive" > "$archive.sha256"
+          fi
+          # The SBOMs are in the archive and also attached on their own (for scanners).
+          assets=("$archive" "$archive.sha256")
+          for sbom in "$name"/*.cdx.json; do
+            asset="$name-$(basename "$sbom")"
+            cp "$sbom" "$asset"
+            assets+=("$asset")
+          done
+          gh release upload "v${VERSION}" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+
+  publish:
+    name: publish release
+    needs: [release, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - run: gh release edit "v${{ needs.release.outputs.version }}" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # rudi-git and rudi-git-native on crates.io, with Trusted Publishing (no stored token): see
+  # docs/releasing.md. As long as the secret CARGO_REGISTRY_TOKEN exists, it is used instead
+  # (needed once, for the very first version of the crates).
+  crates-io:
+    name: publish crates
+    needs: [release, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write # Trusted Publishing (OIDC token for crates.io)
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      HAS_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v${{ needs.release.outputs.version }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+        if: env.HAS_TOKEN != 'true'
+      # Crates whose version is already on crates.io are skipped, so a re-run finishes the rest.
+      - name: cargo publish
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          args=()
+          for crate in rudi-git rudi-git-native; do
+            status=$(curl -s -o /dev/null -w '%{http_code}' -A "rudi-release (github actions)" "https://crates.io/api/v1/crates/$crate/$VERSION")
+            if [ "$status" = 200 ]; then
+              echo "$crate $VERSION is already on crates.io"
+            else
+              args+=(-p "$crate")
+            fi
+          done
+          if [ ${#args[@]} -gt 0 ]; then
+            cargo publish --locked "${args[@]}"
+          fi

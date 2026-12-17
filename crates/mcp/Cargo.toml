@@ -1,0 +1,20 @@
+[package]
+name = "rudi-mcp"
+description = "MCP server (rmcp) exposing the Rudi workflow to AI agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rudi-git = { workspace = true }
+rudi-git-native = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rmcp = { workspace = true }
+tokio = { workspace = true }
+schemars = { workspace = true }

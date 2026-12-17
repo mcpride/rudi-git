@@ -1,0 +1,345 @@
+//! End-to-end test of the workflow with real git repositories (a bare "server" repository) and a
+//! fake forge.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+
+use rudi_git::forge::MergeRequestQuery;
+use rudi_git::{
+    ChangeKind, Forge, GetLatestOptions, MergeRequest, MergeRequestDraft, MergeRequestState, Profile, PublishOptions, SaveOptions, State, StatusOptions, User,
+    Workflow, api,
+};
+use rudi_git_native::{NativeHost, block_on};
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn configure(dir: &Path, name: &str) {
+    git(dir, &["config", "user.name", name]);
+    git(dir, &["config", "user.email", &format!("{}@example.com", name.split(' ').next().unwrap().to_lowercase())]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
+    git(dir, &["config", "core.autocrlf", "false"]);
+}
+
+const CONFIG: &str =
+    "[forge]\nprovider = \"gitlab\"\nurl = \"https://gitlab.example.com\"\nproject = \"group/app\"\ntoken = \"none\"\n\n[content]\npaths = [\"docs\"]\n";
+
+fn host() -> NativeHost {
+    NativeHost::new(false).with_config_dir(None)
+}
+
+fn detect(dir: &Path) -> Workflow<NativeHost> {
+    block_on(Workflow::detect(host(), dir, &Profile::rudi())).unwrap()
+}
+
+/// Server repository, a developer's clone (seeded with content) and the editor's clone.
+fn setup(tmp: &Path) -> (PathBuf, PathBuf) {
+    let server = tmp.join("server.git");
+    let dev = tmp.join("dev");
+    let work = tmp.join("work");
+    std::fs::create_dir_all(&server).unwrap();
+    std::fs::create_dir_all(dev.join("docs")).unwrap();
+    std::fs::create_dir_all(dev.join(".config")).unwrap();
+    git(&server, &["init", "-q", "--bare", "-b", "main"]);
+    let out = Command::new("git").arg("--git-dir").arg(&server).args(["config", "receive.advertisePushOptions", "true"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    git(&dev, &["init", "-q", "-b", "main"]);
+    configure(&dev, "Dev Eloper");
+    std::fs::write(dev.join(".config").join("rudi.toml"), CONFIG).unwrap();
+    std::fs::write(dev.join("docs").join("index.md"), "# Hello\n").unwrap();
+    std::fs::write(dev.join("README.txt"), "app\n").unwrap();
+    git(&dev, &["add", "-A"]);
+    git(&dev, &["commit", "-q", "-m", "init"]);
+    git(&dev, &["remote", "add", "origin", server.to_str().unwrap()]);
+    git(&dev, &["push", "-q", "origin", "main"]);
+    // autocrlf must already apply to the checkout (Windows runners default to `true`).
+    git(tmp, &["clone", "-q", "-c", "core.autocrlf=false", server.to_str().unwrap(), work.to_str().unwrap()]);
+    configure(&work, "Anna Müller");
+    (dev, work)
+}
+
+#[derive(Default)]
+struct FakeForge {
+    requests: Mutex<Vec<MergeRequest>>,
+    drafts: Mutex<Vec<MergeRequestDraft>>,
+}
+
+impl FakeForge {
+    fn mr(iid: u64, d: &MergeRequestDraft) -> MergeRequest {
+        MergeRequest {
+            iid,
+            title: d.title.clone(),
+            url: format!("https://gitlab.example.com/group/app/-/merge_requests/{iid}"),
+            state: MergeRequestState::Open,
+            source_branch: d.source_branch.clone(),
+            target_branch: d.target_branch.clone(),
+            author: None,
+            reviewers: Vec::new(),
+            assignees: Vec::new(),
+        }
+    }
+}
+
+impl Forge for FakeForge {
+    fn name(&self) -> &'static str {
+        "Fake"
+    }
+    async fn current_user(&self) -> rudi_git::Result<User> {
+        Ok(User { id: 1, username: "anna".into(), name: "Anna Müller".into() })
+    }
+    async fn members(&self) -> rudi_git::Result<Vec<User>> {
+        Ok(vec![User { id: 2, username: "bob".into(), name: "Bob".into() }, User { id: 3, username: "dev".into(), name: "Dev Eloper".into() }])
+    }
+    async fn merge_requests(&self, q: &MergeRequestQuery) -> rudi_git::Result<Vec<MergeRequest>> {
+        let all = self.requests.lock().unwrap();
+        Ok(all.iter().filter(|m| q.source_branch.as_ref().is_none_or(|s| *s == m.source_branch)).cloned().collect())
+    }
+    async fn create_merge_request(&self, d: &MergeRequestDraft) -> rudi_git::Result<MergeRequest> {
+        self.drafts.lock().unwrap().push(d.clone());
+        let mut all = self.requests.lock().unwrap();
+        let mr = Self::mr(all.len() as u64 + 1, d);
+        all.push(mr.clone());
+        Ok(mr)
+    }
+    async fn update_merge_request(&self, iid: u64, d: &MergeRequestDraft) -> rudi_git::Result<MergeRequest> {
+        self.drafts.lock().unwrap().push(d.clone());
+        Ok(Self::mr(iid, d))
+    }
+}
+
+/// Publish: create, then update the merge request.
+fn check_publish(wf: &Workflow<NativeHost>, branch: &str) {
+    let forge = FakeForge::default();
+    let mut popts = block_on(wf.publish_defaults());
+    popts.reviewers = vec!["@bob".into()];
+    let published = block_on(wf.publish(&forge, &popts)).unwrap();
+    assert!(published.created);
+    assert_eq!(published.reference, "!1");
+    let republished = block_on(wf.publish(&forge, &PublishOptions { title: "New title".into(), ..popts.clone() })).unwrap();
+    assert!(!republished.created);
+    let drafts = forge.drafts.lock().unwrap().clone();
+    assert_eq!((drafts[0].source_branch.as_str(), drafts[0].target_branch.as_str()), (branch, "main"));
+    assert_eq!(drafts[0].reviewers, ["bob"]);
+    assert!(drafts[0].assignees.is_empty(), "reviewers by default");
+    assert_eq!(drafts[1].title, "New title");
+    let candidates = block_on(wf.reviewer_candidates(&forge)).unwrap();
+    assert_eq!(candidates[0].username, "dev", "recent committers of the changed files come first");
+}
+
+#[test]
+fn get_save_publish_cycle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dev, work) = setup(tmp.path());
+    assert!(detect(&dev).configured(), "the developer clone is configured as well");
+    let not_a_repo = block_on(Workflow::detect(host(), tmp.path(), &Profile::rudi())).err().unwrap();
+    assert_eq!(not_a_repo.kind(), "not_a_repository");
+    let wf = detect(&work.join("docs"));
+    assert_eq!(block_on(wf.default_branch()), "main");
+    let st = block_on(wf.status(StatusOptions::default())).unwrap();
+    assert_eq!((st.state, st.branch.as_deref()), (State::UpToDate, Some("main")));
+
+    // Edit: content files are saved, other files are not.
+    std::fs::write(work.join("docs").join("index.md"), "# Hello world\n").unwrap();
+    std::fs::write(work.join("docs").join("new page.md"), "New\n").unwrap();
+    std::fs::write(work.join("notes.txt"), "private\n").unwrap();
+    let st = block_on(wf.status(StatusOptions::default())).unwrap();
+    assert_eq!(st.state, State::Modified);
+    let changed: Vec<(&str, ChangeKind)> = st.changed.iter().map(|c| (c.path.as_str(), c.kind)).collect();
+    assert_eq!(changed, [("docs/index.md", ChangeKind::Modified), ("docs/new page.md", ChangeKind::Added)]);
+    assert_eq!(st.other_changes.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["notes.txt"]);
+
+    // Save only a selection first: new personal branch, commit, push (with the GitLab push option ci.skip).
+    let mut opts: SaveOptions = block_on(wf.save_defaults());
+    assert_eq!(opts.message, "Update content");
+    opts.ci_skip = true;
+    let unknown = SaveOptions { files: Some(vec!["notes.txt".into()]), ..opts.clone() };
+    assert!(block_on(wf.save(&unknown)).is_err(), "only changed content can be selected");
+    let saved = block_on(wf.save(&SaveOptions { files: Some(vec!["docs/index.md".into()]), ..opts.clone() })).unwrap();
+    assert!(saved.created_branch && saved.pushed);
+    assert!(saved.branch.starts_with("rudi/anna.mueller/"), "{}", saved.branch);
+    assert_eq!(git(&work, &["log", "-1", "--format=%s"]), "docs: Update content");
+    assert_eq!(git(&work, &["show", "--name-only", "--format=", "HEAD"]), "docs/index.md");
+    assert!(git(&work, &["ls-remote", "--heads", "origin"]).contains(&saved.branch));
+    // The rest of the content follows on the same branch.
+    let again = block_on(wf.save(&opts)).unwrap();
+    assert!(!again.created_branch && again.pushed && again.branch == saved.branch);
+    let rest = git(&work, &["status", "--porcelain"]);
+    assert!(rest.contains("notes.txt") && !rest.contains("docs/"), "{rest}");
+    let st = block_on(wf.status(StatusOptions::default())).unwrap();
+    assert_eq!(st.state, State::Saved);
+    assert!(block_on(wf.save(&opts)).unwrap().nothing_to_do);
+
+    check_publish(&wf, &saved.branch);
+    let st = block_on(wf.status(StatusOptions::default())).unwrap();
+    assert_eq!((st.state, st.merge_request.as_ref().map(|m| m.iid)), (State::InReview, Some(1)), "remembered offline");
+
+    // The merge request is merged and the branch removed on the server.
+    git(&dev, &["push", "-q", "origin", "--delete", &saved.branch]);
+    let st = block_on(wf.status(StatusOptions { fetch: true, online: false })).unwrap();
+    assert_eq!(st.state, State::Published);
+    assert!(block_on(wf.save(&opts)).is_err(), "saving to a published branch is refused");
+
+    // Get the latest version: local leftovers are set aside, the default branch is checked out.
+    let fetched = block_on(wf.get_latest(&GetLatestOptions::default())).unwrap();
+    assert_eq!(fetched.target, "main");
+    assert!(fetched.backup.is_some(), "notes.txt was stashed");
+    assert!(!work.join("notes.txt").exists());
+    assert!(git(&work, &["stash", "list"]).contains("rudi backup"));
+    assert_eq!(block_on(wf.status(StatusOptions::default())).unwrap().state, State::UpToDate);
+
+    // A specific version is read-only.
+    let first = git(&work, &["rev-list", "--max-parents=0", "HEAD"]);
+    let fetched = block_on(wf.get_latest(&GetLatestOptions { commit: Some(first), ..Default::default() })).unwrap();
+    assert!(fetched.backup.is_none());
+    assert_eq!(block_on(wf.status(StatusOptions::default())).unwrap().state, State::Detached);
+    assert!(!wf.take_log().is_empty());
+}
+
+#[test]
+fn json_api() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dev, work) = setup(tmp.path());
+    let dir = work.to_string_lossy().to_string();
+    let info = block_on(api::call(host(), &Profile::rudi(), "repo_info", serde_json::json!({ "dir": dir })));
+    let info = info.result.unwrap();
+    assert_eq!(info["provider"], "gitlab");
+    assert_eq!(info["configured"], true);
+    assert_eq!(info["token_page"], "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=Rudi&scopes=api");
+    std::fs::write(work.join("docs").join("index.md"), "changed\n").unwrap();
+    let reply = block_on(api::call(host(), &Profile::rudi(), "save", serde_json::json!({ "dir": dir, "message": "Fix typo", "kind": "fix" })));
+    assert!(reply.error.is_none(), "{reply:?}");
+    assert_eq!(reply.result.unwrap()["message"], "fix: Fix typo");
+    assert!(reply.log.iter().any(|l| l.starts_with("git push")), "{:?}", reply.log);
+    let status = block_on(api::call(host(), &Profile::rudi(), "status", serde_json::json!({ "dir": dir }))).result.unwrap();
+    assert_eq!(status["state"], "saved");
+    let publish = block_on(api::call(host(), &Profile::rudi(), "publish", serde_json::json!({ "dir": dir })));
+    assert_eq!(publish.error.unwrap().kind, "forge", "token = none: no server access");
+}
+
+#[test]
+fn local_commits_on_the_default_branch_are_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dev, work) = setup(tmp.path());
+    std::fs::write(work.join("README.txt"), "changed\n").unwrap();
+    git(&work, &["commit", "-q", "-am", "local"]);
+    let wf = detect(&work);
+    let fetched = block_on(wf.get_latest(&GetLatestOptions::default())).unwrap();
+    let backup = fetched.saved_commits.expect("backup ref");
+    assert_eq!(git(&work, &["log", "-1", "--format=%s", &backup]), "local");
+    assert_eq!(std::fs::read_to_string(work.join("README.txt")).unwrap(), "app\n");
+}
+
+#[test]
+fn uncommitted_configuration_survives_get_latest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dev, work) = setup(tmp.path());
+    // The configuration only exists in the working copy (not committed).
+    git(&dev, &["rm", "-q", ".config/rudi.toml"]);
+    git(&dev, &["commit", "-q", "-m", "no config"]);
+    git(&dev, &["push", "-q", "origin", "main"]);
+    // A committed configuration follows the server, also when it was removed there.
+    block_on(detect(&work).get_latest(&GetLatestOptions::default())).unwrap();
+    assert!(!work.join(".config").join("rudi.toml").exists());
+    // Now a developer tries out a configuration in the working copy.
+    std::fs::create_dir_all(work.join(".config")).unwrap();
+    std::fs::write(work.join(".config").join("rudi.toml"), CONFIG).unwrap();
+    git(&work, &["switch", "-q", "-c", "rudi/old"]);
+    std::fs::write(work.join("notes.txt"), "private\n").unwrap();
+    // Other files in .config belong to other tools: set aside like any other change.
+    std::fs::write(work.join(".config").join("other.toml"), "x = 1\n").unwrap();
+    let wf = detect(&work);
+    let fetched = block_on(wf.get_latest(&GetLatestOptions::default())).unwrap();
+    assert!(fetched.backup.is_some() && !work.join("notes.txt").exists() && !work.join(".config").join("other.toml").exists());
+    assert_eq!(std::fs::read_to_string(work.join(".config").join("rudi.toml")).unwrap(), CONFIG);
+    let wf = detect(&work);
+    assert!(wf.configured(), "still configured");
+    let st = block_on(wf.status(StatusOptions::default())).unwrap();
+    assert!(st.warnings.iter().any(|w| w.contains(".config/rudi.toml")), "{:?}", st.warnings);
+    // Only the configuration is left: no further backup.
+    assert!(block_on(wf.get_latest(&GetLatestOptions::default())).unwrap().backup.is_none());
+}
+
+#[test]
+fn clone_and_defaults_without_configuration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dev, _work) = setup(tmp.path());
+    git(&dev, &["rm", "-q", ".config/rudi.toml"]);
+    git(&dev, &["commit", "-q", "-m", "no config"]);
+    git(&dev, &["push", "-q", "origin", "main"]);
+    let target = tmp.path().join("fresh");
+    let server = tmp.path().join("server.git").to_string_lossy().to_string();
+    let reply = block_on(api::call(host(), &Profile::rudi(), "clone", serde_json::json!({ "url": server, "target": target })));
+    assert!(reply.error.is_none(), "{reply:?}");
+    configure(&target, "Bob");
+    let wf = detect(&target);
+    assert!(!wf.configured());
+    std::fs::write(target.join("README.txt"), "changed\n").unwrap();
+    let st = block_on(wf.status(StatusOptions::default())).unwrap();
+    assert_eq!(st.changed.len(), 1, "without configuration every file is content");
+    let info = block_on(wf.info());
+    assert!(info.warnings.iter().any(|w| w.contains("server address")), "a local remote has no server: {:?}", info.warnings);
+}
+
+/// Another program's profile: its own folder, branch pattern, backups and placeholders, and
+/// the content given as the files of an open project.
+fn susi() -> Profile {
+    let mut p = Profile::rudi();
+    p.fallback_config_files = vec![".susi/workflow.toml".into()];
+    p.git_dir_name = "susi".into();
+    p.backup_prefix = "susi backup".into();
+    p.backup_refs = "refs/susi/backup".into();
+    p.defaults.git.branch_pattern = "l10n/{project}/{user}".into();
+    p.defaults.save.message = "Update translations ({project})".into();
+    p.defaults.content.paths = vec!["*.xlf".into()];
+    p
+}
+
+#[test]
+fn profile_of_another_program() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dev, work) = setup(tmp.path());
+    let profile = susi();
+    // An existing repository of the program, with its configuration at the old place.
+    std::fs::create_dir_all(dev.join(".susi")).unwrap();
+    git(&dev, &["mv", ".config/rudi.toml", ".susi/workflow.toml"]);
+    std::fs::write(dev.join(".susi").join("workflow.toml"), "[forge]\nprovider = \"none\"\n\n[review]\nbuild = true\n").unwrap();
+    git(&dev, &["commit", "-q", "-am", "susi"]);
+    git(&dev, &["push", "-q", "origin", "main"]);
+
+    // Get the latest version: changes and local commits are backed up under Susi's names.
+    std::fs::write(work.join("scratch.txt"), "draft\n").unwrap();
+    std::fs::write(work.join("README.txt"), "local\n").unwrap();
+    git(&work, &["commit", "-q", "-m", "local", "--", "README.txt"]);
+    let wf = block_on(Workflow::detect(host(), &work, &profile)).unwrap();
+    let fetched = block_on(wf.get_latest(&GetLatestOptions::default())).unwrap();
+    assert!(fetched.backup.unwrap().starts_with("susi backup "));
+    assert!(fetched.saved_commits.unwrap().starts_with("refs/susi/backup/main-"));
+
+    assert!(block_on(Workflow::detect_configured(host(), &work, &Profile::rudi())).unwrap().is_none(), "the old place is only the program's fallback");
+    let mut wf = block_on(Workflow::detect_configured(host(), &work.join("docs"), &profile)).unwrap().expect("configured");
+    assert!(wf.config_files().repo.as_ref().is_some_and(|f| f.ends_with(".susi/workflow.toml")));
+    assert_eq!(wf.config().value("review.build").and_then(|v| v.as_bool()), Some(true), "settings of the program are kept");
+    wf.set_var("project", "Handbuch 2");
+    std::fs::create_dir_all(work.join("project")).unwrap();
+    for f in ["project/de.xlf", "project/glossary.tbx", "other.txt", ".susi/notes.txt"] {
+        std::fs::write(work.join(f), "x\n").unwrap();
+    }
+    let glossary = wf.content_path(&work.join("project").join(".").join("glossary.tbx")).unwrap();
+    assert_eq!(glossary, "project/glossary.tbx");
+    wf.set_content_files([glossary]);
+    let st = block_on(wf.status(StatusOptions::default())).unwrap();
+    let paths = |v: &[rudi_git::FileChange]| v.iter().map(|c| c.path.clone()).collect::<Vec<_>>();
+    assert_eq!(paths(&st.changed), ["project/de.xlf", "project/glossary.tbx"]);
+    assert_eq!(paths(&st.other_changes), [".susi/notes.txt", "other.txt"]);
+
+    let opts = block_on(wf.save_defaults());
+    assert_eq!(opts.message, "Update translations (Handbuch 2)");
+    let saved = block_on(wf.save(&opts)).unwrap();
+    assert_eq!(saved.branch, "l10n/handbuch.2/anna.mueller");
+    assert_eq!(git(&work, &["show", "--name-only", "--format=", "HEAD"]), "project/de.xlf\nproject/glossary.tbx");
+    assert!(!work.join(".git").join("rudi").exists(), "nothing under Rudi's names");
+}

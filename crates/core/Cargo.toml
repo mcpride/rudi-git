@@ -1,0 +1,24 @@
+[package]
+name = "rudi-git"
+description = "Rudi workflow: get the latest version, save changes to a personal branch, ask for a review (GitLab merge request, GitHub pull request); platform independent (also wasm32)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Libraries for other programs (e.g. Susi the CAT); the other crates stay unpublished.
+publish = true
+readme = "README.md"
+keywords = ["git", "gitlab", "github", "workflow", "merge-request"]
+categories = ["development-tools"]
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+pollster = { workspace = true }

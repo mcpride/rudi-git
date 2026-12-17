@@ -1,0 +1,173 @@
+# Architecture
+
+## Goals
+
+1. One implementation of the workflow for every front end: desktop app, command line, MCP
+   server, and later a VS Code extension.
+2. The workflow must be able to run as WebAssembly, where it can neither start processes nor open
+   network connections itself.
+3. The user interface must be reusable in a VS Code webview.
+
+## Overview
+
+```mermaid
+flowchart LR
+    subgraph fronts["Front ends"]
+        ui["ui/ (HTML, JS)"]
+        cli["rudi-cli"]
+        mcp["rudi-cli mcp (rmcp)"]
+    end
+    subgraph core["rudi-git"]
+        api["api::call(method, params)"]
+        wf["Workflow"]
+        forge["GitLab / GitHub"]
+    end
+    host{{"Host trait"}}
+    native["rudi-git-native<br/>git process, ureq, std::fs"]
+    wasm["rudi-wasm<br/>JavaScript host"]
+
+    ui -- "Tauri invoke" --> gui["rudi (Tauri)"] --> api
+    cli --> api
+    mcp --> api
+    api --> wf --> forge
+    wf --> host
+    forge --> host
+    host --- native
+    host --- wasm
+```
+
+### `rudi-git`: no I/O
+
+`rudi-git` does not touch the file system, processes or the network. Everything goes through
+the `Host` trait ([host.rs](../crates/core/src/host.rs)):
+
+| Method | Used for |
+|---|---|
+| `git(GitRequest) -> GitOutput` | every git command (`status`, `commit`, `push`, `credential fill`, …) |
+| `http(HttpRequest) -> HttpResponse` | GitLab and GitHub REST APIs |
+| `read_file`, `write_file`, `remove_file`, `exists` | configuration, merge request cache |
+| `env`, `now`, `config_dir` | token variable, branch names, user defaults |
+
+The methods are `async`, because a JavaScript host can only answer with promises. Native hosts
+do the work synchronously, so their futures are ready immediately and `pollster::block_on` is
+enough; front ends call it on a worker thread (`spawn_blocking`). The futures are not `Send`,
+which keeps the trait implementable for `wasm-bindgen` types.
+
+`cargo check -p rudi-git --target wasm32-unknown-unknown` must always succeed.
+
+### The JSON API
+
+[api.rs](../crates/core/src/api.rs) maps method names and JSON parameters to the workflow:
+`repo_info`, `status`, `get_latest`, `save_defaults`, `save`, `publish_defaults`, `reviewers`,
+`publish`, `login`, `logout`, `init`, `config`, `clone`. Every answer is a `Reply`:
+
+```json
+{ "result": { "state": "modified", "changed": [ { "path": "docs/faq.md", "kind": "modified" } ], "…": "…" },
+  "log": [ "git switch -c rudi/anna/2026-12-17", "git push -u origin rudi/anna/2026-12-17" ] }
+{ "error": { "kind": "forge", "message": "GitLab 401: …" }, "log": [] }
+```
+
+`log` holds the git commands that changed something (never credentials), shown in the app's
+*Protocol* panel. `error.kind` is stable (`git`, `git_not_found`, `not_a_repository`, `config`,
+`forge`, `workflow`, `io`, `invalid_request`), messages are English.
+
+The API is stateless: every call finds the working copy from `dir` again. That costs a few git
+calls but keeps front ends simple and never shows stale configuration.
+
+### Front ends
+
+- **Desktop app** (`apps/gui`): Tauri 2 with the system webview (WebView2 on Windows). It has
+  one command, `rudi_call(method, params)`, plus the dialog and opener plugins for choosing
+  folders and opening links. The window shows `ui/` unchanged.
+- **CLI** (`apps/cli`): typed calls of the API functions with readable output; `--json` prints
+  the `Reply`, `rudi-cli call <method> <json>` calls any method.
+- **MCP** (`crates/mcp`): tools that forward to the API. There is deliberately no login tool:
+  tokens must not pass through an agent.
+- **User interface** (`ui/`): ES modules without a build step. `ui/js/backend.js` is the only
+  place that knows the environment (Tauri, VS Code webview); `app.js` only calls
+  `backend.call(method, params)`. Texts are in `i18n.js` (English, German). Text from the
+  repository is always inserted with `textContent`.
+
+## The workflow
+
+The state machine and the git commands follow Susi's workflow:
+
+| State | Condition | Next step |
+|---|---|---|
+| `up_to_date` | default branch, nothing changed, nothing new | edit, then save |
+| `update_available` | default branch behind the server | get latest version |
+| `modified` | changed content files or unpushed commits | save changes |
+| `saved` | own branch on the server, no merge request | ask for review |
+| `in_review` | open merge request | wait, or save more |
+| `published` | merged, or the branch was deleted on the server | get latest version |
+| `detached` | a fixed commit is checked out | get latest version |
+
+Differences to Susi:
+
+- **Content scope instead of project files.** Susi saved the files of a translation project;
+  Rudi saves the files matched by `[content] paths` (gitignore-like patterns, see
+  [scope.rs](../crates/core/src/scope.rs)). Other changes are listed as "other changed files"
+  and stay local. The user can also deselect single files before saving.
+- **Works without configuration**, with defaults.
+- **Clone** is part of the workflow, so nobody needs a git command to get started.
+- **Interactive sign-in for git:** for commands that contact the server, the app and the CLI
+  allow the sign-in window of Git Credential Manager (`GCM_INTERACTIVE`); the MCP server does
+  not. Terminal prompts are always off.
+- A token that the server rejects is removed again right after signing in.
+
+Safety rules kept from Susi: nothing is ever lost on *get latest version* (changes go into
+`git stash` with the message `rudi backup <time> (<branch>)`, local commits into
+`refs/rudi/backup/…`); an uncommitted `.config/rudi.toml` survives; saving to a branch that was
+already merged is refused; configuration files are checked for tokens.
+
+## Using `rudi-git` in another program
+
+The workflow is not tied to Rudi's names. A program such as Susi the CAT keeps its existing
+repositories, stored tokens and branch names working with these hooks:
+
+| Need | API |
+|---|---|
+| Configuration in the same file as Rudi (`.config/rudi.toml`), older places as a fallback | `Profile::config_file`, `Profile::fallback_config_files` |
+| Own file and folder names, environment variable, credential user, backup names, defaults and `init` template | `Profile` ([profile.rs](../crates/core/src/profile.rs)), passed to `Workflow::detect` and every `api` function |
+| Settings of the program in the same file (`[review] build = true`) | unknown keys are kept: `Config::value("review.build")`, `Config::to_toml()` |
+| Content = the files of the open project | `Workflow::set_content_files(paths)` (plus the `content.paths` patterns), `Workflow::content_path(file)` turns a file path into a working copy path |
+| Own placeholders (`{project}`) in branch pattern, commit message, title | `Workflow::set_var("project", …)` |
+| Messages in the user's language | `i18n::set_translator(|english| …)`: every message is an English template with named placeholders, filled in after translation |
+| Workflow only where a developer prepared it | `Workflow::detect_configured` returns `None` without configuration, without running git |
+| Other secrets kept like the access token (API keys) | `secret::fill`, `secret::store_as`, `secret::forget_as` |
+
+```rust
+let mut profile = Profile::rudi();
+// Reads .config/rudi.toml, and the old .susi/workflow.toml when that does not exist.
+profile.fallback_config_files = vec![".susi/workflow.toml".into()];
+profile.git_dir_name = "susi".into();
+profile.local_file = "workflow.local.toml".into();
+profile.token_env = "SUSI_FORGE_TOKEN".into();
+profile.credential_user = "susi-token".into();
+profile.defaults.git.branch_pattern = "l10n/{project}/{user}".into();
+
+if let Some(mut wf) = block_on(Workflow::detect_configured(NativeHost::new(true), &project_dir, &profile))? {
+    wf.set_var("project", &project_name);
+    let files: Vec<String> = project_files.iter().filter_map(|f| wf.content_path(f)).collect();
+    wf.set_content_files(files);
+    let status = block_on(wf.status(StatusOptions::default()))?;
+}
+```
+
+`crates/native/tests/flow.rs` (`profile_of_another_program`) runs this with real git.
+
+## Tests
+
+- Unit tests in `rudi-git` use `testing::FakeHost` (files and canned HTTP answers in memory).
+- `crates/native/tests/flow.rs` runs the whole cycle with real git: a bare repository as server,
+  a developer clone and an editor clone, a fake forge for the merge requests.
+
+## Possible next steps
+
+- Several named workflows in one configuration, selectable in the app (git-flow phases,
+  translations, …): see [concept-named-workflows.md](concept-named-workflows.md).
+- Restore a backup from the app (list `rudi backup` stashes, apply one).
+- Show a diff of a changed file; open files in the system's editor.
+- Update the personal branch from the default branch when the server has moved on (today the
+  reviewer resolves conflicts).
+- Installers and signing (`cargo tauri build`), CI for Windows, macOS and Linux.

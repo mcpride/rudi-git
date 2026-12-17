@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Rudi">
+  <!-- An "R" made of git history: the main line (stem), a branch that leaves it and comes back
+       (bowl: save and merge), and a new branch that goes its own way (leg). -->
+  <rect width="64" height="64" rx="14" fill="#1f7a8c"/>
+  <path d="M19 12 V52" stroke="#ffffff" stroke-width="5" stroke-linecap="round" fill="none"/>
+  <path d="M19 15 C30 10 45 12 45 23 C45 33 31 34 19 34" stroke="#ffd166" stroke-width="5" stroke-linecap="round" fill="none"/>
+  <path d="M27 34 C34 38 41 45 45 51" stroke="#ffd166" stroke-width="5" stroke-linecap="round" fill="none"/>
+  <circle cx="19" cy="12" r="5" fill="#ffffff"/>
+  <circle cx="19" cy="52" r="5" fill="#ffffff"/>
+  <circle cx="45" cy="23" r="6" fill="#ffd166" stroke="#1f7a8c" stroke-width="2"/>
+  <circle cx="45" cy="51" r="6" fill="#ffd166" stroke="#1f7a8c" stroke-width="2"/>
+</svg>

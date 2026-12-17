@@ -1,0 +1,103 @@
+# Rudi – Repository Updates Done Intuitively
+
+Rudi lets people edit content in a git repository without knowing git: writers, translators,
+product managers, anyone who changes Markdown, JSON, images or other files that live next to the
+code. A developer prepares the repository once; after that, three plain-language steps are enough:
+
+| Step | What happens in git |
+|---|---|
+| **1 · Get latest version** | `fetch`, local changes go into a backup (`stash`), the default branch is checked out |
+| **2 · Save changes** | the changed content files are committed to a personal branch (`rudi/<user>/<date>`) and pushed |
+| **3 · Ask for review** | a merge request (GitLab) or pull request (GitHub) is created or updated, with reviewers |
+
+Rudi always shows the current state in words ("Changes not saved on the server", "In review", …)
+and highlights the next step. The idea comes from the git workflow of
+Susi the CAT, generalized to any repository.
+
+## Programs
+
+| Program | For |
+|---|---|
+| `rudi` | desktop app (Tauri): a window with the state, the three steps and the changed files |
+| `rudi-cli` | command line: `rudi-cli status`, `rudi-cli get`, `rudi-cli save`, `rudi-cli review`, `rudi-cli login`, … |
+| `rudi-cli mcp` | MCP server on stdio, so that AI agents can save and submit their changes the same way |
+
+```text
+rudi-cli status                       # state and what to do next
+rudi-cli save -m "Fix typos in the FAQ" --kind fix
+rudi-cli review --reviewer bob
+rudi --json status                # the answer of the JSON API
+rudi-cli call repo_info               # any API method
+```
+
+An MCP client starts the server with `rudi-cli mcp --repo <folder>`, e.g. for Claude Code:
+`claude mcp add rudi -- rudi-cli mcp --repo C:\path\to\repo`.
+
+## Configuration (optional)
+
+Without configuration Rudi works with defaults: every changed file is content, branches are named
+`rudi/{user}/{date}`, the server is derived from the `origin` remote. `rudi-cli init` writes
+`.config/rudi.toml` with all settings; commit it to the default branch. The most important part
+is the content scope:
+
+```toml
+[content]
+paths = ["docs", "*.md", "/i18n/*.json"]   # files Rudi saves; everything else stays local
+exclude = ["docs/drafts"]
+```
+
+Personal overrides go into `.git/rudi/local.toml`, user defaults into
+`%APPDATA%\rudi\config.toml` (Linux: `~/.config/rudi/`, macOS: `~/Library/Application Support/rudi/`).
+
+**Access tokens** never appear in configuration files. `rudi-cli login` (or *Sign in…* in the app)
+stores the token with git's credential helper – on Windows in the Windows Credential Manager.
+Alternatively set `RUDI_FORGE_TOKEN`. Tokens need the scope `api` (GitLab) or the repository
+permissions *Contents* and *Pull requests* (GitHub, fine-grained token).
+
+## Using the workflow in your own program
+
+`rudi-git` (workflow, no I/O) and `rudi-git-native` (desktop host) can be used as libraries. A
+`Profile` sets the names of files, folders, environment variables and credentials, the defaults
+and placeholders; messages can be translated; the content can be the files of an open project.
+See [docs/architecture.md](docs/architecture.md#using-rudi-git-in-another-program).
+
+## Building
+
+Requirements: Rust 1.92 or newer, git on the `PATH`; for the app on Windows the WebView2 runtime
+(part of Windows 10/11), on Linux the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+```text
+cargo build --release                 # target/release/rudi(.exe) (app) and rudi-cli(.exe)
+cargo xtask ci                        # rustfmt, clippy and all tests, as in CI
+cargo xtask dist                      # release build with README and licenses in dist/
+cargo run -p rudi-gui -- <folder>     # start the app for a working copy
+```
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`,
+`fix:`, `docs:`, …): on `main` they decide the next version. Releases, the archives of the
+programs and the crates on crates.io are made by the CI pipeline, see
+[docs/releasing.md](docs/releasing.md).
+
+Installers: `cargo install tauri-cli --version "^2"`, then `cargo tauri build` in `apps/gui`.
+
+The user interface in `ui/` is plain HTML, CSS and JavaScript modules without a build step.
+
+## Structure
+
+```text
+crates/core     rudi-git         workflow, configuration, GitLab/GitHub, JSON API – no I/O of its own, also builds for wasm32
+crates/native   rudi-git-native  host for desktop programs: git process, HTTP (ureq), files
+crates/mcp      rudi-mcp         MCP server (rmcp)
+crates/wasm     rudi-wasm        WebAssembly bindings with a JavaScript host (for a VS Code extension)
+apps/cli        rudi-cli         command line and MCP server (package rudi-git-cli)
+apps/gui        rudi             Tauri desktop app (package rudi-gui)
+xtask/                           project automation (cargo xtask ci|dist|sbom|set-version …)
+ui/                              web user interface, shared by the app and a future VS Code webview
+docs/                            architecture and the VS Code extension concept
+```
+
+See [docs/architecture.md](docs/architecture.md) and [docs/vscode-extension.md](docs/vscode-extension.md).
+
+## License
+
+MIT or Apache-2.0, at your option.
