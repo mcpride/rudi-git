@@ -3,6 +3,10 @@
 const texts = {
   en: {
     "app.tagline": "Repository Updates Done Intuitively",
+    "theme.label": "Theme",
+    "theme.system": "◐ System",
+    "theme.light": "☀ Light",
+    "theme.dark": "☾ Dark",
     "welcome.title": "Edit files in a repository – without git knowledge",
     "welcome.text": "Open the folder of a repository on your computer, or get a repository from the server for the first time.",
     "welcome.open": "Open folder…",
@@ -116,6 +120,10 @@ const texts = {
   },
   de: {
     "app.tagline": "Repository Updates Done Intuitively",
+    "theme.label": "Darstellung",
+    "theme.system": "◐ System",
+    "theme.light": "☀ Hell",
+    "theme.dark": "☾ Dunkel",
     "welcome.title": "Dateien in einem Repository bearbeiten – ohne Git-Kenntnisse",
     "welcome.text": "Öffne den Ordner eines Repositorys auf deinem Rechner oder hole ein Repository zum ersten Mal vom Server.",
     "welcome.open": "Ordner öffnen…",

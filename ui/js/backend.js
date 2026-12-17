@@ -6,7 +6,8 @@
 //   call(method, params) -> Promise<{result?, error?: {kind, message}, log: string[]}>
 //   pickFolder(title)    -> Promise<string | null>
 //   openUrl(url)         -> Promise<void>
-//   load(key) / save(key, value)   small persistent settings (recent folders, language)
+//   load(key) / save(key, value)   small persistent settings (recent folders, language, theme)
+//   setTheme(theme)      -> Promise<void>   "system", "light" or "dark" for the window frame
 //   initialFolder()      -> Promise<string | null>   folder to show at start (command line)
 //   onOpenFolder(callback)         the host asks to show a folder (VS Code: the workspace)
 //
@@ -27,6 +28,7 @@ function tauriBackend(tauri) {
       }
     },
     save: (key, value) => localStorage.setItem("rudi." + key, JSON.stringify(value)),
+    setTheme: (theme) => invoke("plugin:window|set_theme", { label: "main", value: theme === "system" ? null : theme }),
     initialFolder: () => invoke("startup_folder"),
     onOpenFolder: () => {},
   };
@@ -59,6 +61,7 @@ function vscodeBackend(vscode) {
     openUrl: (url) => request("openUrl", { url }),
     load: (key) => state()[key] ?? null,
     save: (key, value) => vscode.setState({ ...state(), [key]: value }),
+    setTheme: async () => {},
     initialFolder: async () => null,
     onOpenFolder: (callback) => {
       openFolder = callback;
@@ -76,6 +79,7 @@ function missingBackend() {
     openUrl: async (url) => window.open(url, "_blank"),
     load: () => null,
     save: () => {},
+    setTheme: async () => {},
     initialFolder: async () => null,
     onOpenFolder: () => {},
   };

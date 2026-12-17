@@ -623,6 +623,29 @@ function cloneDialog() {
 
 // ---------------------------------------------------------------- start
 
+const THEMES = ["system", "light", "dark"];
+
+function renderThemeChoice() {
+  const select = $("theme");
+  select.setAttribute("aria-label", t("theme.label"));
+  select.title = t("theme.label");
+  select.replaceChildren(...THEMES.map((v) => h("option", { value: v, selected: v === window.rudiTheme.get() }, t("theme." + v))));
+}
+
+// VS Code decides the theme of its webviews; the desktop app offers a choice.
+function setupTheme() {
+  if (backend.kind === "vscode" || !window.rudiTheme) return;
+  const select = $("theme");
+  renderThemeChoice();
+  select.hidden = false;
+  select.addEventListener("change", () => {
+    window.rudiTheme.set(select.value);
+    backend.save("theme", select.value);
+    backend.setTheme(select.value).catch(() => {});
+  });
+  backend.setTheme(window.rudiTheme.get()).catch(() => {});
+}
+
 function setupLanguage() {
   const select = $("language");
   select.replaceChildren(...languages().map((l) => h("option", { value: l, selected: l === language() }, l.toUpperCase())));
@@ -630,6 +653,7 @@ function setupLanguage() {
     setLanguage(select.value);
     backend.save("language", select.value);
     applyStaticTexts();
+    if (!$("theme").hidden) renderThemeChoice();
     renderFooter();
     if (app.status) renderRepo();
     else renderWelcome();
@@ -640,6 +664,7 @@ async function start() {
   setLanguage(backend.load("language") || defaultLanguage());
   applyStaticTexts();
   setupLanguage();
+  setupTheme();
   renderLog();
   $("repo-button").addEventListener("click", toggleMenu);
   document.addEventListener("click", (e) => {

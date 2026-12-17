@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The Rudi window: its own commands, choosing folders, opening web pages in the browser.",
+  "description": "The Rudi window: its own commands, choosing folders, opening web pages in the browser, light or dark window frame.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:default", "opener:default"]
+  "permissions": ["core:default", "core:window:allow-set-theme", "dialog:default", "opener:default"]
 }

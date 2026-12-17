@@ -1,5 +1,6 @@
-/* Rudi – light and dark theme following the system. In VS Code the webview's theme variables
-   (--vscode-*) take over where they exist. */
+/* Rudi – light and dark theme. js/theme.js sets <html data-theme="light|dark"> from the choice
+   in the app (system, light, dark). In VS Code the webview's theme variables (--vscode-*) take
+   over where they exist. */
 
 :root {
   --bg: #f6f7f9;
@@ -11,6 +12,7 @@
   --accent: #1f7a8c;
   --accent-text: #ffffff;
   --danger: #b42318;
+  --danger-text: #ffffff;
   --ok: #1a7f4b;
   --warn: #a15c00;
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.1);
@@ -25,31 +27,31 @@
   --state-in_review: #7a4fd1;
   --state-published: #1a7f4b;
   --state-detached: #667085;
-  color-scheme: light dark;
+  color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #14181f;
-    --surface: #1c222b;
-    --surface-2: #252c37;
-    --text: #e6e9ee;
-    --muted: #9aa4b2;
-    --border: #333c49;
-    --accent: #3fb0c4;
-    --accent-text: #0c1a1e;
-    --danger: #f0706a;
-    --ok: #4cc38a;
-    --warn: #f0b35a;
-    --shadow: none;
-    --state-up_to_date: #4cc38a;
-    --state-update_available: #6b9ef5;
-    --state-modified: #f29a55;
-    --state-saved: #3fb0c4;
-    --state-in_review: #a98bf0;
-    --state-published: #4cc38a;
-    --state-detached: #9aa4b2;
-  }
+:root[data-theme="dark"] {
+  --bg: #14181f;
+  --surface: #1c222b;
+  --surface-2: #252c37;
+  --text: #e6e9ee;
+  --muted: #9aa4b2;
+  --border: #333c49;
+  --accent: #3fb0c4;
+  --accent-text: #0c1a1e;
+  --danger: #f0706a;
+  --danger-text: #1f0d0c;
+  --ok: #4cc38a;
+  --warn: #f0b35a;
+  --shadow: none;
+  --state-up_to_date: #4cc38a;
+  --state-update_available: #6b9ef5;
+  --state-modified: #f29a55;
+  --state-saved: #3fb0c4;
+  --state-in_review: #a98bf0;
+  --state-published: #4cc38a;
+  --state-detached: #9aa4b2;
+  color-scheme: dark;
 }
 
 * {
@@ -148,7 +150,7 @@ button.primary:hover:not(:disabled) {
 button.danger {
   background: var(--danger);
   border-color: var(--danger);
-  color: #fff;
+  color: var(--danger-text);
   font-weight: 600;
 }
 
@@ -326,7 +328,8 @@ input[type="checkbox"] {
   width: 100%;
 }
 
-.language {
+.language,
+.theme {
   width: auto;
 }
 
@@ -576,7 +579,7 @@ main {
 
 .kind-added { color: var(--ok); }
 .kind-deleted { color: var(--danger); }
-.kind-conflict { background: var(--danger); color: #fff; }
+.kind-conflict { background: var(--danger); color: var(--danger-text); }
 
 .other-files {
   margin-top: 1rem;

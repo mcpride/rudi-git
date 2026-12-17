@@ -79,6 +79,8 @@ webview `acquireVsCodeApi` exists, so `ui/js/backend.js` switches to messages:
 | `{ type: "openUrl", id, url }` | `{ type: "reply", id, reply: null }` |
 
 The CSS uses the webview's theme variables (`--vscode-foreground`, …) where they exist.
+The theme choice of the desktop app (`js/theme.js`, `<html data-theme>`) is hidden in VS Code;
+load `js/theme.js` in the webview anyway, so `data-theme` follows the light or dark VS Code theme.
 
 ### Building
 
