@@ -275,6 +275,9 @@ fn clone_and_defaults_without_configuration() {
     let reply = block_on(api::call(host(), &Profile::rudi(), "clone", serde_json::json!({ "url": server, "target": target })));
     assert!(reply.error.is_none(), "{reply:?}");
     configure(&target, "Bob");
+    // The clone used the global core.autocrlf (true on Windows runners): check out the files again
+    // with the setting of the test, otherwise their line endings count as changes.
+    git(&target, &["reset", "-q", "--hard"]);
     let wf = detect(&target);
     assert!(!wf.configured());
     std::fs::write(target.join("README.txt"), "changed\n").unwrap();
