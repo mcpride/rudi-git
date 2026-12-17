@@ -1,7 +1,7 @@
 name: CI
 
 # Every push and pull request runs the quality gate (`cargo xtask ci`: rustfmt, clippy, all tests)
-# on Windows, Linux and macOS, checks the WebAssembly build and packages the crates for crates.io.
+# on Windows and Linux (macOS is switched off for now: unreliable runners), checks the WebAssembly build and packages the crates for crates.io.
 # A push to main then runs semantic-release: it derives the next version from the Conventional
 # Commits since the last `v*` tag, updates CHANGELOG.md, Cargo.toml and Cargo.lock, commits and
 # tags the release and creates a draft GitHub release. The build jobs compile the tagged commit on
@@ -37,7 +37,8 @@ jobs:
         include:
           - { name: windows, os: windows-latest }
           - { name: linux, os: ubuntu-latest }
-          - { name: macos, os: macos-latest }
+          # Switched off for now: the macOS runners are often unavailable or cancelled.
+          # - { name: macos, os: macos-latest }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -114,7 +115,8 @@ jobs:
           - { target: windows-x64, os: windows-latest }
           # The oldest supported runner, so the programs also run on older glibc versions.
           - { target: linux-x64, os: ubuntu-22.04 }
-          - { target: macos-arm64, os: macos-latest }
+          # Switched off for now: the macOS runners are often unavailable or cancelled.
+          # - { target: macos-arm64, os: macos-latest }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
