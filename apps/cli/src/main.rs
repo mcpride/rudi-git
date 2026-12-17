@@ -10,6 +10,30 @@ use rudi_git::{ChangeKind, FileChange, Profile, Status};
 use rudi_git_native::{NativeHost, block_on};
 use serde::Serialize;
 
+/// `println!` that ends the program quietly when the reader of the output is gone
+/// (`rudi-cli config | head -3`), where the one of std panics.
+macro_rules! println {
+    () => {
+        $crate::out(format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::out(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+
+/// Writes to stdout. A closed output ends the program successfully (nobody reads the rest);
+/// another write error ends it with a message.
+fn out(args: std::fmt::Arguments) {
+    use std::io::Write;
+    if let Err(e) = std::io::stdout().lock().write_fmt(args) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        eprintln!("rudi-cli: output: {e}");
+        std::process::exit(1);
+    }
+}
+
 #[derive(Parser)]
 #[command(name = "rudi-cli", version, about = "Rudi – Repository Updates Done Intuitively", long_about = LONG_ABOUT)]
 struct Cli {
@@ -117,7 +141,7 @@ fn main() -> ExitCode {
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("rudi: {e}");
+            eprintln!("rudi-cli: {e}");
             ExitCode::FAILURE
         }
     }
