@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.0](https://github.com/mcpride/rudi-git/compare/v0.1.2...v0.2.0) (2026-12-17)
+
+### Features
+
+* **ui:** choose a light or dark theme ([eea45b7](https://github.com/mcpride/rudi-git/commit/eea45b72d00908cc9b0be9db5f2ebf6bb94645f2))
+
 ## [0.1.2](https://github.com/mcpride/rudi-git/compare/v0.1.1...v0.1.2) (2026-12-17)
 
 ### Bug Fixes
