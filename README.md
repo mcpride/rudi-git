@@ -67,10 +67,11 @@ Requirements: Rust 1.92 or newer, git on the `PATH`; for the app on Windows the 
 (part of Windows 10/11), on Linux the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```text
-cargo build --release                 # target/release/rudi(.exe) (app) and rudi-cli(.exe)
-cargo xtask ci                        # rustfmt, clippy and all tests, as in CI
-cargo xtask dist                      # release build with README and licenses in dist/
-cargo run -p rudi-gui -- <folder>     # start the app for a working copy
+cargo build --release                       # target/release/: rudi(.exe) = app, rudi-cli(.exe) = command line
+cargo xtask ci                              # rustfmt, clippy and all tests, as in CI
+cargo xtask dist                            # dist/: rudi(.exe), rudi-cli(.exe), README, CHANGELOG, licenses
+cargo run -p rudi-gui -- <folder>           # start the app (rudi) for a working copy
+cargo run -p rudi-git-cli -- -C <folder> status   # run the command line (rudi-cli)
 ```
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`,
@@ -78,22 +79,24 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 programs and the crates on crates.io are made by the CI pipeline, see
 [docs/releasing.md](docs/releasing.md).
 
-Installers: `cargo install tauri-cli --version "^2"`, then `cargo tauri build` in `apps/gui`.
+Installers of the app: `cargo install tauri-cli --version "^2"`, then `cargo tauri build` in
+`apps/gui`.
 
 The user interface in `ui/` is plain HTML, CSS and JavaScript modules without a build step.
 
 ## Structure
 
 ```text
-crates/core     rudi-git         workflow, configuration, GitLab/GitHub, JSON API – no I/O of its own, also builds for wasm32
-crates/native   rudi-git-native  host for desktop programs: git process, HTTP (ureq), files
-crates/mcp      rudi-mcp         MCP server (rmcp)
-crates/wasm     rudi-wasm        WebAssembly bindings with a JavaScript host (for a VS Code extension)
-apps/cli        rudi-cli         command line and MCP server (package rudi-git-cli)
-apps/gui        rudi             Tauri desktop app (package rudi-gui)
-xtask/                           project automation (cargo xtask ci|dist|sbom|set-version …)
-ui/                              web user interface, shared by the app and a future VS Code webview
-docs/                            architecture and the VS Code extension concept
+folder          package          program    contents
+crates/core     rudi-git                    workflow, configuration, GitLab/GitHub, JSON API – no I/O of its own, also builds for wasm32
+crates/native   rudi-git-native             host for desktop programs: git process, HTTP (ureq), files
+crates/mcp      rudi-mcp                    MCP server (rmcp), started by rudi-cli mcp
+crates/wasm     rudi-wasm                   WebAssembly bindings with a JavaScript host (for a VS Code extension)
+apps/gui        rudi-gui         rudi       desktop app (Tauri)
+apps/cli        rudi-git-cli     rudi-cli   command line and MCP server
+xtask/          xtask                       project automation (cargo xtask ci|dist|sbom|set-version …)
+ui/                                         web user interface, shared by the app and a future VS Code webview
+docs/                                       architecture, releases, concepts
 ```
 
 See [docs/architecture.md](docs/architecture.md) and [docs/vscode-extension.md](docs/vscode-extension.md).
