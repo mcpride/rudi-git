@@ -6,7 +6,7 @@ import { createBackend } from "./backend.js";
 import { defaultLanguage, language, languages, setLanguage, t } from "./i18n.js";
 
 const backend = createBackend();
-const MAX_RECENT = 8;
+const MAX_RECENT = 20;
 
 const app = {
   dir: null,
@@ -193,12 +193,16 @@ function toggleMenu() {
   const menu = $("repo-menu");
   if (!menu.hidden) return closeMenu();
   menu.replaceChildren(
-    ...recent().map((dir) =>
-      h(
-        "button",
-        { type: "button", role: "menuitem", class: dir === app.dir ? "current" : "", onclick: () => (closeMenu(), openRepo(dir)) },
-        h("span", { class: "menu-name" }, folderName(dir)),
-        h("span", { class: "menu-path" }, dir),
+    h(
+      "div",
+      { class: "menu-list", role: "group" },
+      ...recent().map((dir) =>
+        h(
+          "button",
+          { type: "button", role: "menuitem", class: dir === app.dir ? "current" : "", onclick: () => (closeMenu(), openRepo(dir)) },
+          h("span", { class: "menu-name" }, folderName(dir)),
+          h("span", { class: "menu-path" }, dir),
+        ),
       ),
     ),
     h("hr"),
@@ -206,6 +210,7 @@ function toggleMenu() {
     h("button", { type: "button", role: "menuitem", onclick: () => (closeMenu(), cloneDialog()) }, t("repo.clone")),
   );
   menu.hidden = false;
+  menu.querySelector(".current")?.scrollIntoView({ block: "nearest" });
   $("repo-button").setAttribute("aria-expanded", "true");
 }
 

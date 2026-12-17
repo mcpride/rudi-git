@@ -282,6 +282,24 @@ input[type="checkbox"] {
   padding: 0.3rem;
   display: flex;
   flex-direction: column;
+  /* Long lists of recent folders scroll; the actions below them stay visible. */
+  max-height: calc(100vh - 6rem);
+}
+
+.menu > * {
+  flex-shrink: 0;
+}
+
+.menu > .menu-list {
+  flex-shrink: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.menu-list:empty + hr {
+  display: none;
 }
 
 .menu button {
