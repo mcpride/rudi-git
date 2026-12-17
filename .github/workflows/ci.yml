@@ -50,7 +50,11 @@ jobs:
           components: clippy, rustfmt
       - name: Tauri prerequisites (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y $TAURI_LINUX_DEPS
+        # A broken third-party source of the runner image (e.g. packages.microsoft.com on a new
+        # Ubuntu release, 403) must not stop the job: the libraries come from the Ubuntu archive.
+        run: |
+          sudo apt-get update || echo "::warning::apt-get update failed for some package sources"
+          sudo apt-get install -y $TAURI_LINUX_DEPS
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask ci
 
@@ -131,7 +135,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Tauri prerequisites (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y $TAURI_LINUX_DEPS
+        # A broken third-party source of the runner image (e.g. packages.microsoft.com on a new
+        # Ubuntu release, 403) must not stop the job: the libraries come from the Ubuntu archive.
+        run: |
+          sudo apt-get update || echo "::warning::apt-get update failed for some package sources"
+          sudo apt-get install -y $TAURI_LINUX_DEPS
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
