@@ -23,6 +23,7 @@ fn closed_output_ends_quietly() {
 
 /// A working copy of another user: the error names the folder, `trust` allows exactly this one.
 /// git pretends the other owner, the user's own git configuration is not touched.
+/// The system configuration is ignored: CI runners trust every folder there (`safe.directory = *`).
 #[test]
 fn trusts_a_working_copy_of_another_user() {
     let tmp = tempfile::tempdir().unwrap();
@@ -32,7 +33,13 @@ fn trusts_a_working_copy_of_another_user() {
     std::fs::create_dir_all(repo.join("docs")).unwrap();
     let run = |program: &str, dir: &Path, args: &[&str]| -> Output {
         let mut c = Command::new(program);
-        c.arg("-C").arg(dir).args(args).env("GIT_CONFIG_GLOBAL", &global).env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1").env_remove("RUDI_REPO");
+        c.arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+            .env_remove("RUDI_REPO");
         c.stdin(Stdio::null()).output().unwrap()
     };
     assert!(run("git", &repo, &["init", "-q", "-b", "main"]).status.success());
