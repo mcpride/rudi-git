@@ -258,7 +258,7 @@ fn other_versions_and_branch_names() {
     git(&dev, &["push", "-q", "origin", "v1.1"]);
     let wf = detect(&work);
     let get = |branch: Option<&str>, commit: Option<&str>| {
-        block_on(wf.get_latest(&GetLatestOptions { branch: branch.map(Into::into), commit: commit.map(Into::into) }))
+        block_on(wf.get_latest(&GetLatestOptions { branch: branch.map(Into::into), commit: commit.map(Into::into), ..Default::default() }))
     };
     let content = || std::fs::read_to_string(work.join("docs").join("index.md")).unwrap();
 
@@ -451,6 +451,76 @@ fn base_branch_without_the_workflow() {
     assert_eq!(block_on(detect(&work).publish_defaults()).target, "rc/2.4");
     block_on(detect(&work).select_workflow(None)).unwrap();
     assert_eq!(block_on(detect(&work).get_latest(&GetLatestOptions::default())).unwrap().target, "main", "the configuration of this branch");
+}
+
+/// Submodules follow to the version the project uses; their newest one is an option.
+#[test]
+fn submodules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dev, work) = setup(tmp.path());
+    let (server, lib) = (tmp.path().join("lib.git"), tmp.path().join("lib"));
+    git(tmp.path(), &["init", "-q", "--bare", "-b", "main", "lib.git"]);
+    git(tmp.path(), &["init", "-q", "-b", "main", "lib"]);
+    configure(&lib, "Dev Eloper");
+    git(&lib, &["remote", "add", "origin", server.to_str().unwrap()]);
+    let release = |text: &str| {
+        std::fs::write(lib.join("lib.txt"), text).unwrap();
+        git(&lib, &["add", "-A"]);
+        git(&lib, &["commit", "-q", "-m", text]);
+        git(&lib, &["push", "-q", "origin", "main"]);
+        git(&lib, &["rev-parse", "HEAD"])
+    };
+    let allow = ["-c", "protocol.file.allow=always"];
+    let v1 = release("1");
+    git(&dev, &[&allow[..], &["submodule", "add", "-q", server.to_str().unwrap(), "docs/my lib"]].concat());
+    git(&dev, &["commit", "-q", "-m", "lib"]);
+    git(&dev, &["push", "-q", "origin", "main"]);
+    let sub = work.join("docs").join("my lib");
+    let head = || git(&sub, &["rev-parse", "HEAD"]);
+    let get = |update_submodules| block_on(detect(&work).get_latest(&GetLatestOptions { update_submodules, ..Default::default() })).unwrap();
+
+    get(false);
+    assert!(block_on(detect(&work).info()).submodules.is_empty(), "a submodule that is not checked out stays so");
+    git(&work, &[&allow[..], &["submodule", "update", "-q", "--init"]].concat());
+    git(&work, &["config", "protocol.file.allow", "always"]);
+    git(&sub, &["config", "protocol.file.allow", "always"]);
+    assert_eq!(block_on(detect(&work).info()).submodules, ["docs/my lib"]);
+
+    // The project moves to version 2, the newest one is 3.
+    let v2 = release("2");
+    git(&dev.join("docs").join("my lib"), &["pull", "-q", "origin", "main"]);
+    git(&dev, &["commit", "-q", "-a", "-m", "lib 2"]);
+    git(&dev, &["push", "-q", "origin", "main"]);
+    let v3 = release("3");
+    assert_eq!(head(), v1);
+    let r = get(false);
+    assert_eq!((head(), r.warnings.len(), status_of(&work).state), (v2.clone(), 0, State::UpToDate));
+
+    let r = get(true);
+    assert_eq!((head(), r.warnings.len()), (v3.clone(), 0));
+    let st = status_of(&work);
+    assert!(st.state == State::Modified && st.changed[0].submodule && st.changed[0].path == "docs/my lib", "{:?}", st.changed);
+
+    // Back to the version of the project; there is nothing to stash.
+    let r = get(false);
+    assert_eq!((head(), r.backup, status_of(&work).state), (v2.clone(), None, State::UpToDate));
+
+    // A wanted update can be saved.
+    get(true);
+    let wf = detect(&work);
+    let opts = block_on(wf.save_defaults());
+    assert!(block_on(wf.save(&opts)).unwrap().pushed);
+    assert_eq!(git(&work, &["rev-parse", "HEAD:docs/my lib"]), v3);
+
+    // Commits that exist only here are kept.
+    configure(&sub, "Anna Müller");
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "local"]);
+    let local = head();
+    for newest in [false, true] {
+        let r = get(newest);
+        assert!(r.warnings.len() == 1 && r.warnings[0].contains("not on the server"), "{:?}", r.warnings);
+        assert_eq!(head(), local);
+    }
 }
 
 /// The network closes SSH connections: HTTPS is offered and used once it works.

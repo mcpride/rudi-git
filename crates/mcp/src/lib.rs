@@ -74,6 +74,8 @@ pub struct GetLatestInput {
     pub branch: Option<String>,
     /// Commit or tag to check out read-only (overrides branch).
     pub commit: Option<String>,
+    /// Newest version of the git submodules instead of the one the project uses (default: false); they are changes to save then. Only when the user asks for it.
+    pub update_submodules: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -171,7 +173,9 @@ impl RudiServer {
         description = "Get the latest version from the server and check out the default branch. Local changes that are not saved on the server are SET ASIDE (git stash); only use it when the state is update_available, published or detached, or the user asks for it."
     )]
     async fn get_latest(&self, Parameters(i): Parameters<GetLatestInput>) -> Result<String, String> {
-        self.call("get_latest", json!({ "dir": self.dir(i.dir), "workflow": i.workflow, "branch": i.branch, "commit": i.commit })).await
+        let update_submodules = i.update_submodules.unwrap_or(false);
+        let params = json!({ "dir": self.dir(i.dir), "workflow": i.workflow, "branch": i.branch, "commit": i.commit, "update_submodules": update_submodules });
+        self.call("get_latest", params).await
     }
 
     #[tool(

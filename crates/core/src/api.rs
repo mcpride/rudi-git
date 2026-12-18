@@ -99,6 +99,9 @@ pub struct GetLatestParams {
     /// Commit or tag to check out read-only (overrides `branch`).
     #[serde(default)]
     pub commit: Option<String>,
+    /// Newest version of the submodules instead of the one the project uses.
+    #[serde(default)]
+    pub update_submodules: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,7 +270,8 @@ pub async fn versions<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outc
 }
 
 pub async fn get_latest<H: Host>(host: H, profile: &Profile, p: GetLatestParams) -> Outcome<GetLatestReport> {
-    with(host, profile, &p.dir, &p.workflow, async |wf| wf.get_latest(&GetLatestOptions { branch: p.branch, commit: p.commit }).await).await
+    let opts = GetLatestOptions { branch: p.branch, commit: p.commit, update_submodules: p.update_submodules };
+    with(host, profile, &p.dir, &p.workflow, async |wf| wf.get_latest(&opts).await).await
 }
 
 pub async fn save_defaults<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<SaveOptions> {

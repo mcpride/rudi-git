@@ -102,6 +102,9 @@ impl ChangeKind {
 pub struct FileChange {
     pub path: String,
     pub kind: ChangeKind,
+    /// A submodule, not a file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub submodule: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +176,10 @@ pub struct GetLatestOptions {
     /// Specific commit, tag or remote branch to check out read-only (overrides `branch`).
     #[serde(default)]
     pub commit: Option<String>,
+    /// Check out the newest version of the submodules instead of the one the project uses; they
+    /// are changes to save then.
+    #[serde(default)]
+    pub update_submodules: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -185,6 +192,8 @@ pub struct GetLatestReport {
     pub backup: Option<String>,
     /// Backup ref of local commits that were not on the server.
     pub saved_commits: Option<String>,
+    /// Submodules that could not be updated.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +279,8 @@ pub struct RepoInfo {
     pub has_identity: bool,
     pub content_paths: Vec<String>,
     pub content_exclude: Vec<String>,
+    /// Paths of the submodules that are checked out.
+    pub submodules: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -822,7 +833,8 @@ impl<H: Host> WorkingCopy<H> {
 
     /// Changes split into content and other files, sorted and without duplicates.
     fn split_changes(&self, changes: &[Change]) -> (Vec<FileChange>, Vec<FileChange>) {
-        let mut all: Vec<FileChange> = changes.iter().map(|c| FileChange { path: c.path.clone(), kind: ChangeKind::of(&c.code) }).collect();
+        let mut all: Vec<FileChange> =
+            changes.iter().map(|c| FileChange { path: c.path.clone(), kind: ChangeKind::of(&c.code), submodule: c.submodule }).collect();
         all.sort_by(|a, b| a.path.cmp(&b.path));
         all.dedup_by(|a, b| a.path == b.path);
         all.into_iter().partition(|c| self.scope.contains(&c.path))
@@ -1021,7 +1033,8 @@ impl<H: Host> WorkingCopy<H> {
     }
 
     /// "Get latest version": sets local changes aside and checks out the latest version of the
-    /// selected workflow's base branch (or the given branch/commit).
+    /// selected workflow's base branch (or the given branch/commit). Submodules follow to the
+    /// version the project uses, or to their newest one ([`GetLatestOptions::update_submodules`]).
     pub async fn get_latest(&self, opts: &GetLatestOptions) -> Result<GetLatestReport> {
         let remote = self.selected.config.git.remote.trim().to_string();
         let on_server = |branch: &str| format!("refs/remotes/{remote}/{branch}");
@@ -1056,7 +1069,8 @@ impl<H: Host> WorkingCopy<H> {
                 kept_config.push((path, bytes));
             }
         }
-        if snap.changes.iter().any(|c| !self.scope.is_config(&c.path)) {
+        // git does not stash submodules, see `update_submodules`.
+        if snap.changes.iter().any(|c| !c.submodule && !self.scope.is_config(&c.path)) {
             let msg = format!("{} {ts} ({})", self.profile.backup_prefix.trim(), snap.branch.as_deref().unwrap_or("HEAD"));
             let excludes: Vec<String> = config_files.iter().map(|f| format!(":(top,exclude,literal){f}")).collect();
             let mut args = vec!["stash", "push", "--include-untracked", "-m", &msg, "--", ":/"];
@@ -1073,6 +1087,7 @@ impl<H: Host> WorkingCopy<H> {
             self.git.run(&["update-ref", &r, &format!("refs/heads/{branch}")]).await?;
             saved_commits = Some(r);
         }
+        let before = self.git.try_query(&["rev-parse", "HEAD"]).await;
         // --discard-changes: only the configuration can still differ; the checked-out version wins.
         let target = match commit {
             Some(c) => {
@@ -1094,8 +1109,62 @@ impl<H: Host> WorkingCopy<H> {
             // The configuration on this branch does not have to know the workflow.
             self.remember_workflow(&target, &self.selected.id, base).await;
         }
+        let warnings = self.update_submodules(before.as_deref(), opts.update_submodules).await;
         let commit = self.git.query(&["rev-parse", "--short", "HEAD"]).await?;
-        Ok(GetLatestReport { target, commit, backup, saved_commits })
+        Ok(GetLatestReport { target, commit, backup, saved_commits, warnings })
+    }
+
+    /// The submodules that are checked out.
+    async fn submodules(&self) -> Vec<Submodule> {
+        if !matches!(self.host().read_file(&self.root.join(".gitmodules")).await, Ok(Some(_))) {
+            return Vec::new();
+        }
+        let out = self.git.query(&["submodule", "status"]).await.unwrap_or_default();
+        out.lines().filter_map(Submodule::parse).collect()
+    }
+
+    /// Checks out the version of each submodule that the project uses (or the `newest`). `git
+    /// switch` leaves submodules at the old version, and saving would then bring it back.
+    /// `before` is the commit that was checked out before. Problems are returned as warnings: the
+    /// project itself is up to date already.
+    async fn update_submodules(&self, before: Option<&str>, newest: bool) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for s in self.submodules().await.iter().filter(|s| newest || s.differs) {
+            if !self.is_on_server(s, before).await {
+                warnings.push(tf!("The submodule \"{path}\" has commits that are not on the server; it was left unchanged.", path = s.path));
+            } else if let Err(e) = self.update_submodule(&s.path, newest).await {
+                warnings.push(tf!("The submodule \"{path}\" could not be updated: {error}", path = s.path, error = e));
+            }
+        }
+        warnings
+    }
+
+    async fn update_submodule(&self, path: &str, newest: bool) -> Result<()> {
+        if !newest {
+            self.git.run_net(&["submodule", "update", "--recursive", "--", path]).await?;
+            return Ok(());
+        }
+        self.git.run_net(&["submodule", "update", "--remote", "--", path]).await?;
+        // Its own submodules stay at the version it uses.
+        if self.host().read_file(&self.root.join(path).join(".gitmodules")).await?.is_some() {
+            self.git.run_net(&["-C", path, "submodule", "update", "--recursive"]).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether the checked-out commit of a submodule can be left without losing it: the project
+    /// uses it, or it is on a branch or tag of the server.
+    async fn is_on_server(&self, s: &Submodule, before: Option<&str>) -> bool {
+        if !s.differs {
+            return true;
+        }
+        if let Some(b) = before
+            && self.git.try_query(&["rev-parse", "--verify", "--quiet", &format!("{b}:{}", s.path)]).await.as_deref() == Some(s.commit.as_str())
+        {
+            return true;
+        }
+        let local = ["-C", &s.path, "rev-list", "--count", "HEAD", "--not", "--remotes", "--tags"];
+        self.git.try_query(&local).await.as_deref() == Some("0")
     }
 
     async fn check_identity(&self) -> Result<()> {
@@ -1423,8 +1492,33 @@ impl<H: Host> WorkingCopy<H> {
             has_identity,
             content_paths: self.config.content.paths.clone(),
             content_exclude: self.config.content.exclude.clone(),
+            submodules: self.submodules().await.into_iter().map(|s| s.path).collect(),
             warnings,
         }
+    }
+}
+
+/// A checked-out submodule, a line of `git submodule status`.
+struct Submodule {
+    path: String,
+    /// The commit that is checked out.
+    commit: String,
+    /// It is not the one the project uses.
+    differs: bool,
+}
+
+impl Submodule {
+    /// `None` for submodules that are not checked out (`-`) or in a merge conflict (`U`).
+    fn parse(line: &str) -> Option<Self> {
+        let differs = match line.chars().next()? {
+            ' ' => false,
+            '+' => true,
+            _ => return None,
+        };
+        let (commit, path) = line.get(1..)?.split_once(' ')?;
+        // `path (description)`
+        let path = path.strip_suffix(')').and_then(|p| p.rsplit_once(" (")).map_or(path, |(p, _)| p);
+        Some(Self { path: path.to_string(), commit: commit.to_string(), differs })
     }
 }
 

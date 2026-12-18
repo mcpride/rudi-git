@@ -516,7 +516,12 @@ function httpsDialog(error, dir) {
 
 function getLatestDialog() {
   const s = app.status;
-  const pending = s.changed.length > 0 || s.unpushed > 0;
+  const files = (changes) => changes.filter((c) => !c.submodule);
+  const list = (changes) => h("ul", { class: "file-list compact" }, changes.map((c) => h("li", {}, h("span", { class: "path" }, c.path))));
+  const pending = files(s.changed).length > 0 || s.unpushed > 0;
+  const other = files(s.other_changes);
+  const submodules = [...s.changed, ...s.other_changes].filter((c) => c.submodule);
+  const newest = h("input", { type: "checkbox" });
   const body = [h("p", {}, t("step1.text"))];
   const base = (s.next_workflow || s.workflow).base_branch;
   const branch = h("select", {}, h("option", { value: base }, base));
@@ -530,24 +535,27 @@ function getLatestDialog() {
     tags.replaceChildren(...result.tags.map((v) => h("option", { value: v })));
   });
   if (pending) body.push(h("p", { class: "warning" }, t("get.warning")));
-  if (s.other_changes.length)
-    body.push(h("p", {}, t("get.other")), h("ul", { class: "file-list compact" }, s.other_changes.map((c) => h("li", {}, h("span", { class: "path" }, c.path)))));
+  if (other.length) body.push(h("p", {}, t("get.other")), list(other));
+  if (submodules.length) body.push(h("p", {}, t("get.submodules")), list(submodules));
+  if (app.info?.submodules.length)
+    body.push(h("label", { class: "check" }, newest, t("get.update_submodules")), h("p", { class: "muted" }, t("get.update_submodules_hint")));
   body.push(h("details", { class: "advanced" }, h("summary", {}, t("get.other_version")), field(t("get.branch"), branch), field(t("get.version"), version), tags));
   const run = async () => {
     closeDialog();
     const commit = version.value.trim() || null;
-    const other = !commit && branch.value !== base ? branch.value : null;
-    const r = await call("get_latest", { dir: app.dir, branch: other, commit }, "busy.get_latest");
+    const otherBranch = !commit && branch.value !== base ? branch.value : null;
+    const r = await call("get_latest", { dir: app.dir, branch: otherBranch, commit, update_submodules: newest.checked }, "busy.get_latest");
     if (r) {
       toast(t("done.get_latest", { target: r.target }), "ok");
       if (r.backup) toast(t("done.backup", { backup: r.backup }), "info");
+      for (const w of r.warnings) toast(w, "error");
       await reloadInfo();
     }
     await refresh(false);
   };
   openDialog(t("get.title"), body, [
     cancelButton(),
-    h("button", { type: "button", class: pending || s.other_changes.length ? "danger" : "primary", onclick: run }, t(pending || s.other_changes.length ? "get.ok_anyway" : "get.ok")),
+    h("button", { type: "button", class: pending || other.length ? "danger" : "primary", onclick: run }, t(pending || other.length ? "get.ok_anyway" : "get.ok")),
   ]);
 }
 

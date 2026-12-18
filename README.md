@@ -6,7 +6,7 @@ code. A developer prepares the repository once; after that, three plain-language
 
 | Step | What happens in git |
 |---|---|
-| **1 · Get latest version** | `fetch`, local changes go into a backup (`stash`), the default branch is checked out (or another branch, tag or commit) |
+| **1 · Get latest version** | `fetch`, local changes go into a backup (`stash`), the default branch is checked out (or another branch, tag or commit); submodules get the version the project uses, or on request their newest one |
 | **2 · Save changes** | the changed content files are committed to a personal branch (`changes/<user>/<date>`, or a name of your choice) and pushed |
 | **3 · Ask for review** | a merge request (GitLab) or pull request (GitHub) is created or updated, with reviewers |
 

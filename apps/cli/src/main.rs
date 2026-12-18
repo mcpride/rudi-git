@@ -86,6 +86,9 @@ enum Command {
         /// Commit or tag to check out read-only.
         #[arg(long)]
         commit: Option<String>,
+        /// Newest version of the submodules instead of the one the project uses.
+        #[arg(long)]
+        update_submodules: bool,
     },
     /// Save the changed files on the server, in your own branch.
     Save {
@@ -224,8 +227,8 @@ fn run(cli: &Cli) -> Result<(), String> {
             cli.finish(block_on(api::select_workflow(host(), &PROFILE, p)), |()| println!("Selected workflow: {id}"))?;
             if cli.json { Ok(()) } else { cli.finish(block_on(api::status(host(), &PROFILE, api::StatusParams { dir, ..Default::default() })), print_status) }
         }
-        Command::Get { branch, commit } => {
-            let p = api::GetLatestParams { dir, workflow, branch: branch.clone(), commit: commit.clone() };
+        Command::Get { branch, commit, update_submodules } => {
+            let p = api::GetLatestParams { dir, workflow, branch: branch.clone(), commit: commit.clone(), update_submodules: *update_submodules };
             cli.finish(block_on(api::get_latest(host(), &PROFILE, p)), |r| {
                 if let Some(b) = &r.backup {
                     println!("Local changes were set aside: {b} (git stash list)");
@@ -234,6 +237,9 @@ fn run(cli: &Cli) -> Result<(), String> {
                     println!("Local commits were kept in {b}");
                 }
                 println!("Latest version: {} ({})", r.target, r.commit);
+                for w in &r.warnings {
+                    eprintln!("Warning: {w}");
+                }
             })
         }
         Command::Save { message, kind, ci_skip, branch, files } => {

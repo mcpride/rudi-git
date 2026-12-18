@@ -22,6 +22,8 @@ pub struct Change {
     pub code: String,
     /// Path relative to the working copy root (with `/`).
     pub path: String,
+    /// A submodule (other commit checked out, or changes in it).
+    pub submodule: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -157,6 +159,8 @@ pub fn parse_snapshot(out: &str) -> Snapshot {
     while let Some(e) = it.next() {
         let field = |n: usize| e.splitn(n + 1, ' ').nth(n).map(str::to_string);
         let code = e.get(2..4).unwrap_or_default().to_string();
+        // `N...` or `S<c><m><u>`.
+        let submodule = e.get(5..6) == Some("S");
         if let Some(h) = e.strip_prefix("# branch.head ") {
             s.branch = (h != "(detached)").then(|| h.to_string());
         } else if let Some(u) = e.strip_prefix("# branch.upstream ") {
@@ -165,14 +169,14 @@ pub fn parse_snapshot(out: &str) -> Snapshot {
             let n = |p: &str| ab.split(' ').find_map(|x| x.strip_prefix(p)).and_then(|x| x.parse().ok()).unwrap_or(0);
             s.ahead_behind = Some((n("+"), n("-")));
         } else if let Some(p) = e.strip_prefix("? ") {
-            s.changes.push(Change { code: "??".into(), path: p.to_string() });
+            s.changes.push(Change { code: "??".into(), path: p.to_string(), submodule: false });
         } else if e.starts_with("1 ") {
-            s.changes.extend(field(8).map(|path| Change { code, path }));
+            s.changes.extend(field(8).map(|path| Change { code, path, submodule }));
         } else if e.starts_with("2 ") {
-            s.changes.extend(field(9).map(|path| Change { code: code.clone(), path }));
-            s.changes.extend(it.next().map(|old| Change { code: "D.".into(), path: old.to_string() }));
+            s.changes.extend(field(9).map(|path| Change { code: code.clone(), path, submodule }));
+            s.changes.extend(it.next().map(|old| Change { code: "D.".into(), path: old.to_string(), submodule }));
         } else if e.starts_with("u ") {
-            s.changes.extend(field(10).map(|path| Change { code, path }));
+            s.changes.extend(field(10).map(|path| Change { code, path, submodule }));
         }
     }
     s
@@ -186,12 +190,14 @@ mod tests {
     fn parses_porcelain_status() {
         let out = "# branch.oid 1234\0# branch.head rudi/anna\0# branch.upstream origin/rudi/anna\0# branch.ab +2 -1\0\
             1 .M N... 100644 100644 100644 aaa bbb docs/my page.md\0? docs/new.md\0\
-            2 R. N... 100644 100644 100644 aaa bbb R100 new.md\0old.md\0";
+            2 R. N... 100644 100644 100644 aaa bbb R100 new.md\0old.md\0\
+            1 .M SC.. 160000 160000 160000 aaa aaa S lib\0";
         let s = parse_snapshot(out);
         let paths: Vec<&str> = s.changes.iter().map(|c| c.path.as_str()).collect();
-        assert_eq!(paths, ["docs/my page.md", "docs/new.md", "new.md", "old.md"]);
+        assert_eq!(paths, ["docs/my page.md", "docs/new.md", "new.md", "old.md", "S lib"]);
+        assert_eq!(s.changes.iter().map(|c| c.submodule).collect::<Vec<_>>(), [false, false, false, false, true]);
         let codes: Vec<&str> = s.changes.iter().map(|c| c.code.as_str()).collect();
-        assert_eq!(codes, [".M", "??", "R.", "D."]);
+        assert_eq!(codes, [".M", "??", "R.", "D.", ".M"]);
         assert_eq!((s.branch.as_deref(), s.ahead_behind), (Some("rudi/anna"), Some((2, 1))));
         assert!(!s.upstream_gone());
         let gone = parse_snapshot("# branch.head (detached)\0# branch.upstream origin/x\0");

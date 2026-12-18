@@ -118,6 +118,11 @@ generated files): `can_review` of the status is true as soon as all commits of t
 the server and it is not merged yet, also in the state `modified`. Saving stays possible while the
 merge request is open; the new commits become part of it.
 
+Submodules: `git switch` leaves them at the old version. They would be listed as changes, and saving
+them would undo the update for everyone. So `get_latest` also runs `git submodule update` for those
+that are checked out; with `update_submodules` it adds `--remote`, and newer versions are changes to
+save. A submodule with commits that are not on its server is left alone, with a warning.
+
 Named workflows (e.g. for a release phase) override some settings. The selected one is stored in
 `.git/rudi/local.toml`; which one applies depends on the current branch
 ([selection.rs](../crates/core/src/selection.rs)), whose origin is remembered in
