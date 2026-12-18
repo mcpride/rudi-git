@@ -72,6 +72,8 @@ pub struct SaveInput {
     pub kind: Option<String>,
     /// Skip the CI pipeline (default: from the configuration).
     pub ci_skip: Option<bool>,
+    /// Name of a new branch, if the user wants a certain one (default: the current personal branch, or a generated name).
+    pub branch: Option<String>,
     /// Only these changed files (paths as listed by status in `changed`; default: all).
     pub files: Option<Vec<String>>,
 }
@@ -153,7 +155,7 @@ impl RudiServer {
 
     #[tool(description = "Save the changed content files on the server: commit and push to the user's personal branch (created when needed).")]
     async fn save_changes(&self, Parameters(i): Parameters<SaveInput>) -> Result<String, String> {
-        let p = json!({ "dir": self.dir(i.dir), "message": i.message, "kind": i.kind, "ci_skip": i.ci_skip, "files": i.files });
+        let p = json!({ "dir": self.dir(i.dir), "message": i.message, "kind": i.kind, "ci_skip": i.ci_skip, "branch": i.branch, "files": i.files });
         self.call("save", p).await
     }
 

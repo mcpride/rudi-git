@@ -9,8 +9,9 @@
 //! |---|---|---|
 //! | `repo_info` | [`DirParams`] | [`RepoInfo`] |
 //! | `status` | [`StatusParams`] | [`Status`] |
+//! | `versions` | [`DirParams`] | [`Versions`]: branches and tags for `get_latest` |
 //! | `get_latest` | [`GetLatestParams`] | [`GetLatestReport`] |
-//! | `save_defaults` | [`DirParams`] | [`SaveOptions`] |
+//! | `save_defaults` | [`DirParams`] | [`SaveOptions`]; `branch` is the one `save` uses when none is given |
 //! | `save` | [`SaveParams`] | [`SaveReport`] |
 //! | `publish_defaults` | [`DirParams`] | [`PublishOptions`] |
 //! | `reviewers` | [`DirParams`] | list of [`User`] |
@@ -33,7 +34,7 @@ use crate::forge::User;
 use crate::host::Host;
 use crate::profile::Profile;
 use crate::workflow::{
-    self, GetLatestOptions, GetLatestReport, PublishOptions, PublishReport, RepoInfo, SaveOptions, SaveReport, Status, StatusOptions, Workflow,
+    self, GetLatestOptions, GetLatestReport, PublishOptions, PublishReport, RepoInfo, SaveOptions, SaveReport, Status, StatusOptions, Versions, Workflow,
 };
 use crate::{Error, Result, tf};
 
@@ -41,6 +42,7 @@ use crate::{Error, Result, tf};
 pub const METHODS: &[&str] = &[
     "repo_info",
     "status",
+    "versions",
     "get_latest",
     "save_defaults",
     "save",
@@ -96,7 +98,7 @@ pub struct SaveParams {
     /// Skip the CI pipeline (default: from the configuration).
     #[serde(default)]
     pub ci_skip: Option<bool>,
-    /// Name of a new branch (default: generated when on the default branch).
+    /// Name of a new branch (default: the current one; generated when on the default branch).
     #[serde(default)]
     pub branch: Option<String>,
     /// Only these changed files (working copy paths as in `status.changed`; default: all).
@@ -215,12 +217,21 @@ pub async fn status<H: Host>(host: H, profile: &Profile, p: StatusParams) -> Out
     with(host, profile, &p.dir, async |wf| wf.status(StatusOptions { fetch: p.online, online: p.online }).await).await
 }
 
+pub async fn versions<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<Versions> {
+    with(host, profile, &p.dir, async |wf| Ok(wf.versions().await)).await
+}
+
 pub async fn get_latest<H: Host>(host: H, profile: &Profile, p: GetLatestParams) -> Outcome<GetLatestReport> {
     with(host, profile, &p.dir, async |wf| wf.get_latest(&GetLatestOptions { branch: p.branch, commit: p.commit }).await).await
 }
 
 pub async fn save_defaults<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<SaveOptions> {
-    with(host, profile, &p.dir, async |wf| Ok(wf.save_defaults().await)).await
+    with(host, profile, &p.dir, async |wf| {
+        let mut opts = wf.save_defaults().await;
+        opts.branch = Some(wf.save_branch().await);
+        Ok(opts)
+    })
+    .await
 }
 
 pub async fn save<H: Host>(host: H, profile: &Profile, p: SaveParams) -> Outcome<SaveReport> {
@@ -307,19 +318,24 @@ fn params<P: DeserializeOwned>(params: Value) -> Result<P> {
     serde_json::from_value(params).map_err(|e| Error::InvalidRequest(tf!("Invalid parameters: {error}", error = e)))
 }
 
+async fn run<P: DeserializeOwned, T: Serialize>(p: Value, method: impl AsyncFnOnce(P) -> Outcome<T>) -> Reply {
+    match params(p) {
+        Ok(p) => method(p).await.into(),
+        Err(e) => Outcome::<()>::err(e).into(),
+    }
+}
+
 /// Runs a method with JSON parameters.
 pub async fn call<H: Host>(host: H, profile: &Profile, method: &str, p: Value) -> Reply {
     macro_rules! run {
         ($f:ident) => {
-            match params(p) {
-                Ok(p) => Reply::from($f(host, profile, p).await),
-                Err(e) => Reply::from(Outcome::<()>::err(e)),
-            }
+            run(p, async |p| $f(host, profile, p).await).await
         };
     }
     match method {
         "repo_info" => run!(repo_info),
         "status" => run!(status),
+        "versions" => run!(versions),
         "get_latest" => run!(get_latest),
         "save_defaults" => run!(save_defaults),
         "save" => run!(save),

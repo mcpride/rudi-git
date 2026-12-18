@@ -58,12 +58,12 @@ which keeps the trait implementable for `wasm-bindgen` types.
 ### The JSON API
 
 [api.rs](../crates/core/src/api.rs) maps method names and JSON parameters to the workflow:
-`repo_info`, `status`, `get_latest`, `save_defaults`, `save`, `publish_defaults`, `reviewers`,
+`repo_info`, `status`, `versions`, `get_latest`, `save_defaults`, `save`, `publish_defaults`, `reviewers`,
 `publish`, `login`, `logout`, `init`, `config`, `clone`, `trust`. Every answer is a `Reply`:
 
 ```json
 { "result": { "state": "modified", "changed": [ { "path": "docs/faq.md", "kind": "modified" } ], "…": "…" },
-  "log": [ "git switch -c rudi/anna/2026-12-17", "git push -u origin rudi/anna/2026-12-17" ] }
+  "log": [ "git switch -c changes/anna/2026-12-17", "git push -u origin changes/anna/2026-12-17" ] }
 { "error": { "kind": "forge", "message": "GitLab 401: …" }, "log": [] }
 ```
 

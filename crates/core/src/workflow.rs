@@ -225,6 +225,16 @@ pub struct PublishReport {
     pub created: bool,
 }
 
+/// What "get latest version" can check out, as known since the last `git fetch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Versions {
+    pub default_branch: String,
+    /// Branches on the server, the default branch first.
+    pub branches: Vec<String>,
+    /// Newest first.
+    pub tags: Vec<String>,
+}
+
 /// Facts about a working copy for the front ends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepoInfo {
@@ -586,13 +596,22 @@ impl<H: Host> Workflow<H> {
         }
     }
 
+    /// Branch "save changes" uses when none is given: the current one, or a new one when on the
+    /// default branch or a fixed version.
+    pub async fn save_branch(&self) -> String {
+        let default_branch = self.default_branch().await;
+        match self.git.current_branch().await.filter(|b| *b != default_branch) {
+            Some(b) => b,
+            None => self.new_branch_name().await,
+        }
+    }
+
     /// Name for a new branch from the pattern, unique locally and on the server.
     pub async fn new_branch_name(&self) -> String {
         let vars: Vec<(String, String)> = self.vars().await.into_iter().map(|(k, v)| (k, sanitize(&v))).collect();
         let refs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let base = config::expand(&self.config.git.branch_pattern, &refs);
         let base: String = base.split('/').map(sanitize).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
-        let base = if base.is_empty() { sanitize(&self.profile.git_dir_name) } else { base };
         let base = if base.is_empty() { "changes".to_string() } else { base };
         if !self.branch_taken(&base).await {
             return base;
@@ -758,6 +777,26 @@ impl<H: Host> Workflow<H> {
         out.lines().map(str::trim).filter(|b| !b.is_empty() && *b != "HEAD").map(str::to_string).collect()
     }
 
+    /// Branches and tags for "get latest version".
+    pub async fn versions(&self) -> Versions {
+        let default_branch = self.default_branch().await;
+        let mut branches = self.remote_branches().await;
+        branches.retain(|b| *b != default_branch);
+        branches.insert(0, default_branch.clone());
+        let tags = self.git.try_query(&["for-each-ref", "--sort=-creatordate", "--format=%(refname:strip=2)", "refs/tags"]).await.unwrap_or_default();
+        Versions { default_branch, branches, tags: tags.lines().map(str::to_string).collect() }
+    }
+
+    /// Whether `name` is a commit, tag or branch; a tag git has not fetched yet is fetched.
+    async fn version_exists(&self, name: &str) -> bool {
+        let commit = format!("{name}^{{commit}}");
+        if self.git.ref_exists(&commit).await {
+            return true;
+        }
+        let tag = format!("refs/tags/{name}");
+        self.git.query_net(&["fetch", self.remote(), &format!("{tag}:{tag}")]).await.is_ok() && self.git.ref_exists(&commit).await
+    }
+
     /// People who recently changed the files of the current branch (or the repository), most
     /// recent first: `(name, email)`.
     pub async fn committers(&self) -> Vec<(String, String)> {
@@ -786,6 +825,12 @@ impl<H: Host> Workflow<H> {
         };
         if commit.is_none() && !self.git.ref_exists(&self.remote_ref(&branch)).await {
             return Err(Error::Workflow(tf!("The branch \"{branch}\" does not exist on the server", branch = branch)));
+        }
+        // Before anything is set aside.
+        if let Some(c) = commit
+            && !self.version_exists(c).await
+        {
+            return Err(Error::Workflow(tf!("The version \"{version}\" does not exist on the server", version = c)));
         }
         let ts = self.host().now().compact();
         let mut backup = None;
@@ -847,13 +892,26 @@ impl<H: Host> Workflow<H> {
         Ok(())
     }
 
+    /// The new branch the user wants, `None` to use the current or a generated one. A name in use is
+    /// refused here, before the commit: otherwise only the push would fail.
+    async fn chosen_branch<'o>(&self, opts: &'o SaveOptions, current: Option<&str>, default_branch: &str) -> Result<Option<&'o str>> {
+        let Some(name) = opts.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) else { return Ok(None) };
+        if name != default_branch && Some(name) == current {
+            return Ok(None);
+        }
+        if name == default_branch || self.branch_taken(name).await {
+            return Err(Error::Workflow(tf!("The branch \"{branch}\" already exists. Choose another name.", branch = name)));
+        }
+        Ok(Some(name))
+    }
+
     /// "Save changes": commits the changed content files (on a new personal branch when on the
     /// default branch) and pushes them.
     pub async fn save(&self, opts: &SaveOptions) -> Result<SaveReport> {
         let snap = self.git.snapshot().await?;
         let current = snap.branch.clone();
         let default_branch = self.default_branch().await;
-        let explicit = opts.branch.as_deref().map(str::trim).filter(|b| !b.is_empty() && Some(*b) != current.as_deref());
+        let explicit = self.chosen_branch(opts, current.as_deref(), &default_branch).await?;
         if explicit.is_none()
             && snap.upstream_gone()
             && let Some(b) = current.as_deref().filter(|b| *b != default_branch)

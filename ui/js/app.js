@@ -456,12 +456,25 @@ function getLatestDialog() {
   const s = app.status;
   const pending = s.changed.length > 0 || s.unpushed > 0;
   const body = [h("p", {}, t("step1.text"))];
+  const branch = h("select", {}, h("option", { value: s.default_branch }, s.default_branch));
+  const tags = h("datalist", { id: "tags" });
+  const version = h("input", { type: "text", list: "tags", autocomplete: "off", spellcheck: "false", placeholder: t("get.version_hint") });
+  version.addEventListener("input", () => (branch.disabled = !!version.value.trim()));
+  quietCall("versions", { dir: app.dir }).then(({ result }) => {
+    if (!result) return;
+    const chosen = branch.value;
+    branch.replaceChildren(...result.branches.map((b) => h("option", { value: b, selected: b === chosen }, b)));
+    tags.replaceChildren(...result.tags.map((v) => h("option", { value: v })));
+  });
   if (pending) body.push(h("p", { class: "warning" }, t("get.warning")));
   if (s.other_changes.length)
     body.push(h("p", {}, t("get.other")), h("ul", { class: "file-list compact" }, s.other_changes.map((c) => h("li", {}, h("span", { class: "path" }, c.path)))));
+  body.push(h("details", { class: "advanced" }, h("summary", {}, t("get.other_version")), field(t("get.branch"), branch), field(t("get.version"), version), tags));
   const run = async () => {
     closeDialog();
-    const r = await call("get_latest", { dir: app.dir }, "busy.get_latest");
+    const commit = version.value.trim() || null;
+    const other = !commit && branch.value !== s.default_branch ? branch.value : null;
+    const r = await call("get_latest", { dir: app.dir, branch: other, commit }, "busy.get_latest");
     if (r) {
       toast(t("done.get_latest", { target: r.target }), "ok");
       if (r.backup) toast(t("done.backup", { backup: r.backup }), "info");
@@ -472,6 +485,11 @@ function getLatestDialog() {
     cancelButton(),
     h("button", { type: "button", class: pending || s.other_changes.length ? "danger" : "primary", onclick: run }, t(pending || s.other_changes.length ? "get.ok_anyway" : "get.ok")),
   ]);
+}
+
+/** The rules of `git check-ref-format`, so that the dialog can stay open; git has the last word. */
+function validBranchName(name) {
+  return !/[\x00-\x20\x7f~^:?*[\\]|\.\.|@\{|\/\/|^[-/]|(^|\/)\.|[./]$|\.lock(\/|$)|^@$/.test(name);
 }
 
 async function saveDialog() {
@@ -487,13 +505,34 @@ async function saveDialog() {
   if (!kinds.includes(defaults.prefix)) kind.prepend(h("option", { value: defaults.prefix, selected: true }, defaults.prefix));
   const message = h("textarea", { rows: 3, required: true }, defaults.message);
   const ciSkip = h("input", { type: "checkbox", checked: defaults.ci_skip });
+  const branch = h("input", { type: "text", value: defaults.branch, autocomplete: "off", spellcheck: "false" });
+  const branchName = h("span", { class: "path" }, defaults.branch);
+  const branchBox = h(
+    "details",
+    { class: "advanced" },
+    h("summary", {}, t("meta.branch") + ": ", branchName),
+    field(t("save.branch"), branch),
+    h("p", { class: "muted" }, t(app.status.branch === defaults.branch ? "save.branch_current" : "save.branch_new")),
+  );
+  // Spaces are not allowed in branch names; an empty field means the proposed name.
+  const chosenBranch = () => branch.value.trim().replace(/\s+/g, "-") || defaults.branch;
+  branch.addEventListener("input", () => {
+    branch.setCustomValidity("");
+    branchName.textContent = chosenBranch();
+  });
   const run = async () => {
     if (!message.value.trim()) return message.focus();
+    const name = chosenBranch();
+    if (!validBranchName(name)) {
+      branchBox.open = true;
+      branch.setCustomValidity(t("save.branch_invalid"));
+      return branch.reportValidity();
+    }
     closeDialog();
     const all = files.length === app.status.changed.length;
     const r = await call(
       "save",
-      { dir: app.dir, message: message.value.trim(), kind: kind.value, ci_skip: ciSkip.checked, files: all ? null : files.map((f) => f.path) },
+      { dir: app.dir, message: message.value.trim(), kind: kind.value, ci_skip: ciSkip.checked, branch: name === defaults.branch ? null : name, files: all ? null : files.map((f) => f.path) },
       "busy.save",
     );
     if (r) toast(r.nothing_to_do ? t("done.nothing") : t("done.save", { branch: r.branch }), "ok");
@@ -508,6 +547,7 @@ async function saveDialog() {
         ? h("div", { class: "field" }, h("span", {}, t("save.files", { n: files.length })), h("ul", { class: "file-list compact" }, files.map((c) => h("li", {}, kindBadge(c.kind), h("span", { class: "path" }, c.path)))))
         : null,
       h("label", { class: "check" }, ciSkip, t("save.ci_skip")),
+      branchBox,
     ],
     [cancelButton(), h("button", { type: "button", class: "primary", onclick: run }, t("save.ok"))],
   );
@@ -556,7 +596,6 @@ async function publishDialog() {
     const r = await call("publish", { dir: app.dir, title: title.value.trim(), description: description.value, reviewers }, "busy.publish");
     if (r) {
       toast(t(r.created ? "done.publish_created" : "done.publish_updated", { ref: `${r.reference} ${r.merge_request.title}` }), "ok");
-      backend.openUrl(r.merge_request.url);
     }
     await refresh(false);
   };

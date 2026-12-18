@@ -662,6 +662,15 @@ main {
   margin: 0;
 }
 
+.advanced summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.advanced > :not(summary) {
+  margin-top: 0.6rem;
+}
+
 .dialog-buttons {
   display: flex;
   justify-content: flex-end;

@@ -35,7 +35,8 @@ pub use forge::{Forge, MergeRequest, MergeRequestDraft, MergeRequestState, Provi
 pub use host::{GitOutput, GitRequest, Host, HttpRequest, HttpResponse, Timestamp};
 pub use profile::Profile;
 pub use workflow::{
-    ChangeKind, FileChange, GetLatestOptions, GetLatestReport, PublishOptions, PublishReport, SaveOptions, SaveReport, State, Status, StatusOptions, Workflow,
+    ChangeKind, FileChange, GetLatestOptions, GetLatestReport, PublishOptions, PublishReport, SaveOptions, SaveReport, State, Status, StatusOptions, Versions,
+    Workflow,
 };
 
 #[cfg(test)]

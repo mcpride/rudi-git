@@ -160,7 +160,7 @@ fn get_save_publish_cycle() {
     assert!(block_on(wf.save(&unknown)).is_err(), "only changed content can be selected");
     let saved = block_on(wf.save(&SaveOptions { files: Some(vec!["docs/index.md".into()]), ..opts.clone() })).unwrap();
     assert!(saved.created_branch && saved.pushed);
-    assert!(saved.branch.starts_with("rudi/anna.mueller/"), "{}", saved.branch);
+    assert!(saved.branch.starts_with("changes/anna.mueller/"), "{}", saved.branch);
     assert_eq!(git(&work, &["log", "-1", "--format=%s"]), "docs: Update content");
     assert_eq!(git(&work, &["show", "--name-only", "--format=", "HEAD"]), "docs/index.md");
     assert!(git(&work, &["ls-remote", "--heads", "origin"]).contains(&saved.branch));
@@ -240,6 +240,61 @@ fn review_with_unsaved_files_and_save_afterwards() {
     assert!(block_on(wf.publish(&forge, &popts)).is_err());
     assert!(block_on(wf.save(&SaveOptions { files: Some(Vec::new()), ..Default::default() })).unwrap().pushed);
     assert!(status().can_review);
+}
+
+/// "Get latest version" of another branch or a tag, and saving into a branch with a chosen name.
+#[test]
+fn other_versions_and_branch_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dev, work) = setup(tmp.path());
+    git(&dev, &["tag", "v1"]);
+    git(&dev, &["switch", "-q", "-c", "develop"]);
+    std::fs::write(dev.join("docs").join("index.md"), "# Develop\n").unwrap();
+    git(&dev, &["commit", "-q", "-am", "develop"]);
+    git(&dev, &["push", "-q", "origin", "develop", "v1"]);
+    // A tag that is not part of any branch is not fetched automatically.
+    git(&dev, &["commit", "-q", "--allow-empty", "-m", "hotfix"]);
+    git(&dev, &["tag", "v1.1"]);
+    git(&dev, &["push", "-q", "origin", "v1.1"]);
+    let wf = detect(&work);
+    let get = |branch: Option<&str>, commit: Option<&str>| {
+        block_on(wf.get_latest(&GetLatestOptions { branch: branch.map(Into::into), commit: commit.map(Into::into) }))
+    };
+    let content = || std::fs::read_to_string(work.join("docs").join("index.md")).unwrap();
+
+    // A typing mistake must not set the changes aside.
+    std::fs::write(work.join("docs").join("index.md"), "# Mine\n").unwrap();
+    assert!(get(None, Some("v9")).unwrap_err().to_string().contains("v9"));
+    assert!(get(Some("nothing"), None).is_err());
+    assert_eq!(content(), "# Mine\n");
+    assert_eq!(git(&work, &["stash", "list"]), "");
+
+    assert_eq!(get(Some("develop"), None).unwrap().target, "develop");
+    assert_eq!(content(), "# Develop\n");
+    get(None, Some("v1.1")).unwrap();
+    get(None, Some("v1")).unwrap();
+    assert_eq!(content(), "# Hello\n");
+    let versions = block_on(wf.versions());
+    assert_eq!(versions.branches, ["main", "develop"], "the default branch comes first");
+    assert!(versions.tags.contains(&"v1".to_string()) && versions.tags.contains(&"v1.1".to_string()), "{:?}", versions.tags);
+
+    // Save from the default branch: names that are in use are refused before anything is committed.
+    get(None, None).unwrap();
+    assert!(block_on(wf.save_branch()).starts_with("changes/anna.mueller/"));
+    std::fs::write(work.join("docs").join("index.md"), "# Mine\n").unwrap();
+    let save = |branch: &str| block_on(wf.save(&SaveOptions { message: "Edit".into(), branch: Some(branch.into()), ..Default::default() }));
+    for taken in ["main", "develop"] {
+        assert!(save(taken).unwrap_err().to_string().contains("already exists"), "{taken}");
+    }
+    assert!(save("not valid").is_err());
+    assert_eq!(git(&work, &["branch", "--show-current"]), "main");
+    assert_eq!(block_on(wf.status(StatusOptions::default())).unwrap().unpushed, 0);
+    let saved = save("topic/FAQ-12").unwrap();
+    assert!(saved.created_branch && saved.pushed && saved.branch == "topic/FAQ-12");
+    // From now on this is the current branch, also when it is named again.
+    assert_eq!(block_on(wf.save_branch()), "topic/FAQ-12");
+    std::fs::write(work.join("docs").join("index.md"), "# Mine again\n").unwrap();
+    assert!(!save("topic/FAQ-12").unwrap().created_branch);
 }
 
 #[test]

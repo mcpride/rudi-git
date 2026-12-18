@@ -24,7 +24,7 @@ provider = "gitlab"
 
 [git]
 default_branch = "develop"
-branch_pattern = "rudi/{user}/{date}"
+branch_pattern = "changes/{user}/{date}"
 
 [content]
 paths = ["docs", "i18n"]

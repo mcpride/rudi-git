@@ -67,7 +67,7 @@ pub struct GitConfig {
 
 impl Default for GitConfig {
     fn default() -> Self {
-        Self { remote: "origin".into(), default_branch: String::new(), branch_pattern: "rudi/{user}/{date}".into(), user: String::new() }
+        Self { remote: "origin".into(), default_branch: String::new(), branch_pattern: "changes/{user}/{date}".into(), user: String::new() }
     }
 }
 
@@ -183,7 +183,7 @@ token = "auto"             # auto | env:VARIABLE | credential | credential:<user
 [git]
 remote = "origin"
 # default_branch = "main"              # default: the remote's default branch
-branch_pattern = "rudi/{user}/{date}"
+branch_pattern = "changes/{user}/{date}"
 
 [content]
 # Files saved by Rudi; everything else stays local. Empty: all files.

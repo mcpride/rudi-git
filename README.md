@@ -6,8 +6,8 @@ code. A developer prepares the repository once; after that, three plain-language
 
 | Step | What happens in git |
 |---|---|
-| **1 · Get latest version** | `fetch`, local changes go into a backup (`stash`), the default branch is checked out |
-| **2 · Save changes** | the changed content files are committed to a personal branch (`rudi/<user>/<date>`) and pushed |
+| **1 · Get latest version** | `fetch`, local changes go into a backup (`stash`), the default branch is checked out (or another branch, tag or commit) |
+| **2 · Save changes** | the changed content files are committed to a personal branch (`changes/<user>/<date>`, or a name of your choice) and pushed |
 | **3 · Ask for review** | a merge request (GitLab) or pull request (GitHub) is created or updated, with reviewers |
 
 Rudi always shows the current state in words ("Changes not saved on the server", "In review", …)
@@ -36,7 +36,7 @@ An MCP client starts the server with `rudi-cli mcp --repo <folder>`, e.g. for Cl
 ## Configuration (optional)
 
 Without configuration Rudi works with defaults: every changed file is content, branches are named
-`rudi/{user}/{date}`, the server is derived from the `origin` remote. `rudi-cli init` writes
+`changes/{user}/{date}`, the server is derived from the `origin` remote. `rudi-cli init` writes
 `.config/rudi.toml` with all settings; commit it to the default branch. The most important part
 is the content scope:
 
