@@ -101,7 +101,8 @@ calls but keeps front ends simple and never shows stale configuration.
 
 ## The workflow
 
-The state machine and the git commands follow Susi's workflow:
+The state machine and the git commands come from Susi's workflow, which is now built on `rudi-git`
+itself (see [below](#using-rudi-git-in-another-program)):
 
 | State | Condition | Next step |
 |---|---|---|
@@ -128,7 +129,7 @@ Named workflows (e.g. for a release phase) override some settings. The selected 
 ([selection.rs](../crates/core/src/selection.rs)), whose origin is remembered in
 `.git/rudi/branches.json`. See [concept-named-workflows.md](concept-named-workflows.md).
 
-Differences to Susi:
+Differences to Susi's original workflow:
 
 - **Content scope instead of project files.** Susi saved the files of a translation project;
   Rudi saves the files matched by `[content] paths` (gitignore-like patterns, see
@@ -181,6 +182,10 @@ if let Some(mut wf) = block_on(WorkingCopy::detect_configured(NativeHost::new(tr
 ```
 
 `crates/native/tests/flow.rs` (`profile_of_another_program`) runs this with real git.
+
+A complete example is the crate `crates/workflow` of
+[Susi the CAT](https://github.com/mcpride/susi-the-cat): a facade without `async` that opens the
+working copy again for every action, with Susi's profile, wording and project files.
 
 ## Tests
 
