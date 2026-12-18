@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.0](https://github.com/mcpride/rudi-git/compare/v0.5.0...v0.6.0) (2026-12-18)
+
+### Features
+
+* offer HTTPS when the server cannot be reached by SSH ([79108d7](https://github.com/mcpride/rudi-git/commit/79108d7fbaf1e00d4aa6f229105920c19fed4591))
+
 ## [0.5.0](https://github.com/mcpride/rudi-git/compare/v0.4.0...v0.5.0) (2026-12-18)
 
 ### Features
