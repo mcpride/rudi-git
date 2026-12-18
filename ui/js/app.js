@@ -52,7 +52,9 @@ function toast(text, kind = "info") {
   setTimeout(() => el.remove(), kind === "error" ? 12000 : 6000);
 }
 
-function showError(error) {
+/** Shows an error; `dir` is the folder it is about. */
+function showError(error, dir) {
+  if (error.kind === "untrusted" && dir) return trustDialog(error, dir);
   openDialog(t("error.title"), [h("p", { class: "error-text" }, error.message || String(error))], [
     h("button", { type: "button", class: "primary", onclick: closeDialog }, t("close")),
   ]);
@@ -71,7 +73,7 @@ async function call(method, params, busyKey) {
     const reply = await backend.call(method, params);
     addLog(reply.log || []);
     if (reply.error) {
-      showError(reply.error);
+      showError(reply.error, params.dir);
       return null;
     }
     return reply.result;
@@ -131,7 +133,7 @@ async function openRepo(dir, quiet = false) {
   const reply = await quietCall("repo_info", { dir });
   if (reply.error) {
     if (reply.error.kind === "not_a_repository") forget(dir);
-    if (!quiet) showError(reply.error);
+    if (!quiet) showError(reply.error, dir);
     if (!app.info) renderWelcome();
     return;
   }
@@ -160,7 +162,7 @@ async function refresh(online) {
   if (dir !== app.dir) return;
   if (reply.error) {
     if (online) toast(reply.error.message, "error");
-    else showError(reply.error);
+    else showError(reply.error, dir);
     return;
   }
   const old = app.status;
@@ -431,6 +433,23 @@ const cancelButton = () => h("button", { type: "button", onclick: closeDialog },
 
 function field(label, input) {
   return h("label", { class: "field" }, h("span", {}, label), input);
+}
+
+/** git refuses folders of other users: explain it and let the user decide. */
+function trustDialog(error, dir) {
+  const run = async () => {
+    closeDialog();
+    if (await call("trust", { dir }, "busy.trust")) await openRepo(dir);
+  };
+  openDialog(
+    t("trust.title"),
+    [
+      h("p", {}, t("trust.text")),
+      h("p", {}, h("strong", { class: "path" }, error.folder || dir)),
+      h("p", { class: "warning" }, t("trust.warning")),
+    ],
+    [cancelButton(), h("button", { type: "button", class: "primary", onclick: run }, t("trust.ok"))],
+  );
 }
 
 function getLatestDialog() {

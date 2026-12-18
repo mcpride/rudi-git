@@ -16,6 +16,9 @@ pub enum Error {
     GitNotFound,
     /// The folder is not inside a git working copy.
     NotARepository(String),
+    /// git does not trust the working copy, because it belongs to another user; the folder as git
+    /// expects it in `safe.directory`. See [`crate::workflow::trust_repository`].
+    Untrusted(String),
     Config(String),
     Forge(String),
     Workflow(String),
@@ -25,17 +28,27 @@ pub enum Error {
 }
 
 impl Error {
-    /// Stable identifier for front ends (`git`, `git_not_found`, `not_a_repository`, …).
+    /// Stable identifier for front ends (`git`, `git_not_found`, `not_a_repository`, `untrusted`, …).
     pub fn kind(&self) -> &'static str {
         match self {
             Error::Git { .. } => "git",
             Error::GitNotFound => "git_not_found",
             Error::NotARepository(_) => "not_a_repository",
+            Error::Untrusted(_) => "untrusted",
             Error::Config(_) => "config",
             Error::Forge(_) => "forge",
             Error::Workflow(_) => "workflow",
             Error::Io(_) => "io",
             Error::InvalidRequest(_) => "invalid_request",
+        }
+    }
+
+    /// The folder the user has to trust ([`Error::Untrusted`]), for display.
+    pub fn untrusted_folder(&self) -> Option<&str> {
+        match self {
+            // git writes network folders as `%(prefix)///server/share`.
+            Error::Untrusted(folder) => Some(folder.strip_prefix("%(prefix)/").unwrap_or(folder)),
+            _ => None,
         }
     }
 }
@@ -50,6 +63,10 @@ impl fmt::Display for Error {
             Error::NotARepository(dir) => {
                 f.write_str(&tf!("{dir} is not inside a git working copy. Open the folder of a repository or get (clone) one first.", dir = dir))
             }
+            Error::Untrusted(folder) => f.write_str(&tf!(
+                "git does not trust the working copy (it belongs to another user). If you trust it, allow it with: git config --global --add safe.directory \"{folder}\"",
+                folder = folder
+            )),
             Error::Config(m) | Error::Forge(m) | Error::Workflow(m) | Error::Io(m) | Error::InvalidRequest(m) => f.write_str(m),
         }
     }

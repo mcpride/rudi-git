@@ -20,6 +20,7 @@
 //! | `init` | [`DirParams`] | path of the new configuration file |
 //! | `config` | [`DirParams`] | [`ConfigInfo`] |
 //! | `clone` | [`CloneParams`] | path of the new working copy |
+//! | `trust` | [`DirParams`] | path of the working copy; only after the user agreed (error `untrusted`) |
 
 use std::path::{Path, PathBuf};
 
@@ -37,8 +38,22 @@ use crate::workflow::{
 use crate::{Error, Result, tf};
 
 /// All methods of [`call`].
-pub const METHODS: &[&str] =
-    &["repo_info", "status", "get_latest", "save_defaults", "save", "publish_defaults", "reviewers", "publish", "login", "logout", "init", "config", "clone"];
+pub const METHODS: &[&str] = &[
+    "repo_info",
+    "status",
+    "get_latest",
+    "save_defaults",
+    "save",
+    "publish_defaults",
+    "reviewers",
+    "publish",
+    "login",
+    "logout",
+    "init",
+    "config",
+    "clone",
+    "trust",
+];
 
 /// A folder inside the working copy.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +165,15 @@ pub struct ErrorInfo {
     /// Stable identifier, see [`Error::kind`].
     pub kind: String,
     pub message: String,
+    /// The folder to trust (kind `untrusted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+impl From<Error> for ErrorInfo {
+    fn from(e: Error) -> Self {
+        Self { kind: e.kind().into(), message: e.to_string(), folder: e.untrusted_folder().map(str::to_string) }
+    }
 }
 
 /// Answer of [`call`]: `{"result": …, "log": […]}` or `{"error": {"kind", "message"}, "log": […]}`.
@@ -168,7 +192,7 @@ impl<T: Serialize> From<Outcome<T>> for Reply {
         let result = o.result.and_then(|v| serde_json::to_value(v).map_err(|e| Error::Io(e.to_string())));
         match result {
             Ok(v) => Reply { result: Some(v), error: None, log: o.log },
-            Err(e) => Reply { result: None, error: Some(ErrorInfo { kind: e.kind().into(), message: e.to_string() }), log: o.log },
+            Err(e) => Reply { result: None, error: Some(e.into()), log: o.log },
         }
     }
 }
@@ -272,6 +296,12 @@ pub async fn clone<H: Host>(host: H, _profile: &Profile, p: CloneParams) -> Outc
     Outcome { result, log }
 }
 
+/// Trusts a working copy of another user, see [`workflow::trust_repository`].
+pub async fn trust<H: Host>(host: H, _profile: &Profile, p: DirParams) -> Outcome<String> {
+    let (result, log) = workflow::trust_repository(host, Path::new(p.dir.trim())).await;
+    Outcome { result, log }
+}
+
 fn params<P: DeserializeOwned>(params: Value) -> Result<P> {
     let params = if params.is_null() { Value::Object(Default::default()) } else { params };
     serde_json::from_value(params).map_err(|e| Error::InvalidRequest(tf!("Invalid parameters: {error}", error = e)))
@@ -301,6 +331,7 @@ pub async fn call<H: Host>(host: H, profile: &Profile, method: &str, p: Value) -
         "init" => run!(init),
         "config" => run!(config),
         "clone" => run!(clone),
+        "trust" => run!(trust),
         other => Reply::from(Outcome::<()>::err(Error::InvalidRequest(tf!(
             "Unknown method \"{method}\" (known: {methods})",
             method = other,

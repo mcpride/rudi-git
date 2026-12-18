@@ -308,25 +308,58 @@ pub async fn clone_repository<H: Host>(host: H, url: &str, target: &Path) -> (Re
     (result, git.take_log())
 }
 
+/// The folder of git's advice `git config --global --add safe.directory <folder>` in an error
+/// message. It is the folder git compares, not necessarily the one that was opened, and quoted for
+/// the shell when necessary.
+fn untrusted_folder(message: &str) -> Option<String> {
+    let folder = message.lines().find_map(|l| l.split_once("--add safe.directory ")).map(|(_, f)| f.trim())?;
+    let folder = match folder.strip_prefix('\'').and_then(|f| f.strip_suffix('\'')) {
+        Some(quoted) => quoted.replace("'\\''", "'").replace("'\\!'", "!"),
+        None => folder.to_string(),
+    };
+    (!folder.is_empty()).then_some(folder)
+}
+
+/// Root folder of the working copy containing the folder of `git`.
+async fn toplevel<H: Host>(git: &Git<H>) -> Result<String> {
+    let dir = git.dir().display().to_string();
+    match git.query(&["rev-parse", "--show-toplevel"]).await {
+        Ok(top) if !top.trim().is_empty() => Ok(top.trim().to_string()),
+        Err(Error::Git { message, .. }) if message.contains("safe.directory") => {
+            Err(Error::Untrusted(untrusted_folder(&message).unwrap_or_else(|| dir.replace('\\', "/"))))
+        }
+        Ok(_) | Err(Error::Git { .. }) => Err(Error::NotARepository(dir)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Trusts the working copy containing `dir` although it belongs to another user
+/// ([`Error::Untrusted`]): adds this folder to `safe.directory` of the user's git configuration.
+/// Returns the root folder; does nothing when git trusts it already.
+///
+/// Hooks and settings of a trusted repository can start programs: only call it when the user
+/// explicitly agreed.
+pub async fn trust_repository<H: Host>(host: H, dir: &Path) -> (Result<String>, Vec<String>) {
+    let git = Git::new(host, dir);
+    let result = async {
+        let Err(Error::Untrusted(folder)) = toplevel(&git).await else { return toplevel(&git).await };
+        git.run(&["config", "--global", "--add", "safe.directory", &folder]).await?;
+        match toplevel(&git).await {
+            Err(Error::Untrusted(_)) => Err(Error::Workflow(tf!("git still does not trust the folder \"{folder}\". Please ask a developer.", folder = folder))),
+            other => other,
+        }
+    }
+    .await;
+    (result, git.take_log())
+}
+
 impl<H: Host> Workflow<H> {
     /// The working copy containing `dir`, with its configuration (the profile's defaults if
     /// there is none).
     pub async fn detect(host: H, dir: &Path, profile: &Profile) -> Result<Workflow<H>> {
         let probe = Git::new(host, dir);
-        let top = match probe.query(&["rev-parse", "--show-toplevel"]).await {
-            Ok(top) if !top.trim().is_empty() => top,
-            Err(Error::Git { message, .. }) if message.contains("safe.directory") => {
-                return Err(Error::Workflow(tf!(
-                    "git does not trust the working copy (it belongs to another user). A developer can allow it with: git config --global --add safe.directory \"{folder}\"",
-                    folder = dir.display().to_string().replace('\\', "/")
-                )));
-            }
-            Err(Error::GitNotFound) => return Err(Error::GitNotFound),
-            Ok(_) | Err(Error::Git { .. }) => return Err(Error::NotARepository(dir.display().to_string())),
-            Err(e) => return Err(e),
-        };
+        let root = PathBuf::from(toplevel(&probe).await?);
         let git_dir = PathBuf::from(probe.query(&["rev-parse", "--absolute-git-dir"]).await?);
-        let root = PathBuf::from(top.trim());
         let depth = probe.try_query(&["rev-parse", "--show-prefix"]).await.unwrap_or_default().split('/').filter(|s| !s.is_empty()).count();
         let given_root = dir.ancestors().nth(depth).filter(|r| r.is_absolute() && *r != root).map(Path::to_path_buf);
         let host = probe.into_host();
@@ -1084,6 +1117,21 @@ mod tests {
         assert_eq!(sanitize("Anna Müller"), "anna.mueller");
         assert_eq!(sanitize(" Groß/Straße? "), "gross-strasse");
         assert_eq!(sanitize("a..b--c"), "a.b-c");
+    }
+
+    #[test]
+    fn folder_to_trust() {
+        let message = |folder: &str| {
+            format!(
+                "fatal: detected dubious ownership in repository at 'x'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory {folder}"
+            )
+        };
+        assert_eq!(untrusted_folder(&message("C:/Projects/App")).as_deref(), Some("C:/Projects/App"));
+        assert_eq!(untrusted_folder(&message("'/srv/it'\\''s a repo'")).as_deref(), Some("/srv/it's a repo"));
+        assert_eq!(untrusted_folder("fatal: see safe.directory"), None);
+        let network = Error::Untrusted(untrusted_folder(&message("'%(prefix)///server/share/app'")).unwrap());
+        assert!(network.to_string().ends_with("safe.directory \"%(prefix)///server/share/app\""), "{network}");
+        assert_eq!(network.untrusted_folder(), Some("//server/share/app"));
     }
 
     #[test]

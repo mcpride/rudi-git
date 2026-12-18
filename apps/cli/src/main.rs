@@ -118,6 +118,11 @@ enum Command {
         /// New folder for the working copy.
         target: PathBuf,
     },
+    /// Trust a working copy that belongs to another user (git: safe.directory).
+    ///
+    /// Only do this when you know where the folder comes from: hooks and settings of a trusted
+    /// repository can start programs on your computer.
+    Trust,
     /// Sign in to the server: store an access token (read from stdin, or asked for).
     Login,
     /// Remove the stored access token.
@@ -164,9 +169,17 @@ impl Cli {
                 eprintln!("  $ {line}");
             }
         }
-        let value = o.result.map_err(|e| e.to_string())?;
+        let value = o.result.map_err(message)?;
         print(&value);
         Ok(())
+    }
+}
+
+/// The message of an error, with the command that helps.
+fn message(e: rudi_git::Error) -> String {
+    match e.untrusted_folder() {
+        Some(_) => format!("{e}\nor with: rudi-cli trust"),
+        None => e.to_string(),
     }
 }
 
@@ -241,6 +254,7 @@ fn run(cli: &Cli) -> Result<(), String> {
             let p = api::CloneParams { url: url.clone(), target: target.display().to_string() };
             cli.finish(block_on(api::clone(host(), &PROFILE, p)), |path| println!("Repository cloned: {}", path.display()))
         }
+        Command::Trust => cli.finish(block_on(api::trust(host(), &PROFILE, api::DirParams { dir })), |folder| println!("git trusts the working copy {folder}")),
         Command::Login => login(cli, dir),
         Command::Logout => cli.finish(block_on(api::logout(host(), &PROFILE, api::DirParams { dir })), |()| println!("The stored access token was removed.")),
         Command::Config => config(cli, dir),
@@ -304,7 +318,7 @@ fn print_status(s: &Status) {
 }
 
 fn login(cli: &Cli, dir: String) -> Result<(), String> {
-    let info = block_on(api::repo_info(host(), &PROFILE, api::DirParams { dir: dir.clone() })).result.map_err(|e| e.to_string())?;
+    let info = block_on(api::repo_info(host(), &PROFILE, api::DirParams { dir: dir.clone() })).result.map_err(message)?;
     let token = if std::io::stdin().is_terminal() {
         if let Some(page) = &info.token_page {
             eprintln!("Create an access token here: {page}");
@@ -325,7 +339,7 @@ fn config(cli: &Cli, dir: String) -> Result<(), String> {
     if cli.json {
         return cli.finish(info, |_| {});
     }
-    let info = info.result.map_err(|e| e.to_string())?;
+    let info = info.result.map_err(message)?;
     println!("Working copy:   {}", info.root.display());
     println!("Default branch: {}", info.default_branch);
     match (&info.server_url, &info.project, info.provider) {
@@ -338,7 +352,7 @@ fn config(cli: &Cli, dir: String) -> Result<(), String> {
     for w in &info.warnings {
         eprintln!("Warning: {w}");
     }
-    let config = block_on(api::config(host(), &PROFILE, api::DirParams { dir })).result.map_err(|e| e.to_string())?;
+    let config = block_on(api::config(host(), &PROFILE, api::DirParams { dir })).result.map_err(message)?;
     for f in config.files.all() {
         println!("Configuration:  {}", f.display());
     }

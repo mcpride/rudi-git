@@ -10,6 +10,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use rudi_git::api::ErrorInfo;
 use rudi_git::{Profile, api};
 use rudi_git_native::{NativeHost, block_on};
 use schemars::JsonSchema;
@@ -116,6 +117,10 @@ impl RudiServer {
             .map_err(|e| e.to_string())?;
         let log = reply.log.iter().map(|l| format!("$ {l}")).collect::<Vec<_>>().join("\n");
         match (reply.result, reply.error) {
+            // Trusting a folder is the user's decision, an agent must not make it.
+            (_, Some(ErrorInfo { kind, folder: Some(folder), .. })) => Err(format!(
+                "git does not trust the folder {folder}, it belongs to another user [{kind}]. Do not change this yourself: ask the user to open the folder in the Rudi app or to run `rudi-cli trust` there, if they trust it."
+            )),
             (_, Some(e)) if log.is_empty() => Err(format!("{} [{}]", e.message, e.kind)),
             (_, Some(e)) => Err(format!("{} [{}]\n\ngit commands run:\n{log}", e.message, e.kind)),
             (result, None) => serde_json::to_string_pretty(&json!({ "result": result, "git_commands": reply.log })).map_err(|e| e.to_string()),

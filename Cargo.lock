@@ -3010,6 +3010,7 @@ dependencies = [
  "rudi-mcp",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
