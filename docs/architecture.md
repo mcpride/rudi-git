@@ -96,11 +96,16 @@ The state machine and the git commands follow Susi's workflow:
 |---|---|---|
 | `up_to_date` | default branch, nothing changed, nothing new | edit, then save |
 | `update_available` | default branch behind the server | get latest version |
-| `modified` | changed content files or unpushed commits | save changes |
+| `modified` | changed content files or unpushed commits | save changes, or ask for review (see below) |
 | `saved` | own branch on the server, no merge request | ask for review |
 | `in_review` | open merge request | wait, or save more |
 | `published` | merged, or the branch was deleted on the server | get latest version |
 | `detached` | a fixed commit is checked out | get latest version |
+
+Changed files never block a review, because the user may want to keep them local (backups,
+generated files): `can_review` of the status is true as soon as all commits of the own branch are on
+the server and it is not merged yet, also in the state `modified`. Saving stays possible while the
+merge request is open; the new commits become part of it.
 
 Differences to Susi:
 

@@ -199,6 +199,49 @@ fn get_save_publish_cycle() {
     assert!(!wf.take_log().is_empty());
 }
 
+/// Files the user does not want to save (backups, generated images) do not block the review, and
+/// saving stays possible while the merge request is open.
+#[test]
+fn review_with_unsaved_files_and_save_afterwards() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dev, work) = setup(tmp.path());
+    let wf = detect(&work);
+    let status = || block_on(wf.status(StatusOptions::default())).unwrap();
+    let save = |file: &str| block_on(wf.save(&SaveOptions { message: "Edit".into(), files: Some(vec![file.into()]), ..Default::default() })).unwrap();
+    let forge = FakeForge::default();
+    let popts = block_on(wf.publish_defaults());
+
+    std::fs::write(work.join("docs").join("index.md"), "# Edited\n").unwrap();
+    std::fs::write(work.join("docs").join("index.bak"), "backup\n").unwrap();
+    assert!(!status().can_review, "nothing saved yet");
+    assert!(block_on(wf.publish(&forge, &popts)).is_err());
+
+    let saved = save("docs/index.md");
+    let st = status();
+    assert_eq!((st.state, st.can_review, st.changed.len()), (State::Modified, true, 1));
+    assert!(st.hint.contains("ask for a review"), "{}", st.hint);
+    assert!(block_on(wf.publish(&forge, &popts)).unwrap().created);
+    assert!(work.join("docs").join("index.bak").exists());
+
+    // Save again into the open merge request; the backup still stays local.
+    std::fs::write(work.join("docs").join("index.md"), "# Edited again\n").unwrap();
+    let st = status();
+    assert_eq!((st.state, st.can_review), (State::Modified, true));
+    assert!(st.hint.contains("in review"), "{}", st.hint);
+    let again = save("docs/index.md");
+    assert!(again.pushed && !again.created_branch && again.branch == saved.branch);
+    assert_eq!(git(&work, &["rev-parse", "HEAD"]), git(&work, &["ls-remote", "origin", &format!("refs/heads/{}", saved.branch)])[..40]);
+    assert_eq!(status().changed.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["docs/index.bak"]);
+    assert!(!block_on(wf.publish(&forge, &popts)).unwrap().created, "the open merge request is updated");
+
+    // A commit that did not reach the server blocks the review until it is sent; no file is needed for that.
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "local"]);
+    assert!(!status().can_review);
+    assert!(block_on(wf.publish(&forge, &popts)).is_err());
+    assert!(block_on(wf.save(&SaveOptions { files: Some(Vec::new()), ..Default::default() })).unwrap().pushed);
+    assert!(status().can_review);
+}
+
 #[test]
 fn json_api() {
     let tmp = tempfile::tempdir().unwrap();

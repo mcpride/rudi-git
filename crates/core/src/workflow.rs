@@ -134,6 +134,9 @@ pub struct Status {
     pub behind: usize,
     /// The branch was removed on the server (typically after merging).
     pub upstream_gone: bool,
+    /// "Ask for review" is possible: everything committed on the own branch is on the server.
+    /// Changed files do not matter, they may stay local (backups, generated files).
+    pub can_review: bool,
     pub merge_request: Option<MergeRequest>,
     /// Other open merge requests of Rudi branches (possible conflicts).
     pub other_requests: Vec<MergeRequest>,
@@ -616,6 +619,7 @@ impl<H: Host> Workflow<H> {
             Some((_, behind)) => behind,
             None => self.git.count(&format!("HEAD..{}", self.remote_ref(&default_branch))).await,
         };
+        let on_server = snap.branch.is_some() && !on_default && snap.ahead_behind.is_some() && unpushed == 0;
         let mut st = Status {
             state: State::UpToDate,
             label: String::new(),
@@ -628,6 +632,7 @@ impl<H: Host> Workflow<H> {
             unpushed,
             behind,
             upstream_gone,
+            can_review: false,
             merge_request: None,
             other_requests: Vec::new(),
             warnings,
@@ -638,9 +643,17 @@ impl<H: Host> Workflow<H> {
         if opts.online && self.config.has_forge() {
             self.query_forge(&mut st).await;
         }
+        let request = st.merge_request.as_ref().map(|m| m.state);
+        st.can_review = on_server && self.config.has_forge() && request != Some(MergeRequestState::Merged);
         st.state = state_of(&st);
         st.label = st.state.label();
-        st.hint = st.state.hint(st.provider);
+        st.hint = match st.state {
+            State::Modified if st.can_review && request == Some(MergeRequestState::Open) => {
+                t("Your saved changes are in review. Other changes are not yet saved on the server: save them if they belong to it.")
+            }
+            State::Modified if st.can_review => t("Some changes are not yet saved on the server: save them, or ask for a review of the changes already saved."),
+            state => state.hint(st.provider),
+        };
         Ok(st)
     }
 

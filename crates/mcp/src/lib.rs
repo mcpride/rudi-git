@@ -133,7 +133,7 @@ impl RudiServer {
     }
 
     #[tool(
-        description = "State of the working copy (up_to_date, update_available, modified, saved, in_review, published, detached) with a hint what to do next, the changed content files, other changed files (not saved), the merge/pull request."
+        description = "State of the working copy (up_to_date, update_available, modified, saved, in_review, published, detached) with a hint what to do next, the changed content files, other changed files (not saved), the merge/pull request. can_review tells whether request_review is possible; changed files do not prevent it."
     )]
     async fn status(&self, Parameters(i): Parameters<StatusInput>) -> Result<String, String> {
         self.call("status", json!({ "dir": self.dir(i.dir), "online": i.online.unwrap_or(false) })).await
@@ -157,7 +157,9 @@ impl RudiServer {
         self.call("reviewers", json!({ "dir": self.dir(i.dir) })).await
     }
 
-    #[tool(description = "Ask for a review: create or update the merge request (GitLab) or pull request (GitHub) of the saved changes.")]
+    #[tool(
+        description = "Ask for a review: create or update the merge request (GitLab) or pull request (GitHub) of the saved changes. Changed files that are not saved stay local and are not part of it."
+    )]
     async fn request_review(&self, Parameters(i): Parameters<ReviewInput>) -> Result<String, String> {
         let p = json!({ "dir": self.dir(i.dir), "title": i.title, "description": i.description, "target": i.target, "reviewers": i.reviewers });
         self.call("publish", p).await

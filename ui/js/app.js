@@ -292,9 +292,12 @@ function renderRepo() {
   const i = app.info;
   if (!s || !i) return;
   $("welcome").hidden = true;
-  const onOwnBranch = s.branch && s.branch !== s.default_branch;
-  const canSave = s.changed.length > 0 || s.unpushed > 0;
-  const canReview = !!i.provider && onOwnBranch && !canSave && ["saved", "in_review"].includes(s.state);
+  // Saved changes that did not reach the server can be sent without selecting any file.
+  const canSave = s.unpushed > 0 || app.selected.size > 0;
+  // Files that are not saved do not prevent a review: the user may want to keep them local.
+  const canReview = s.can_review;
+  const inReview = s.merge_request?.state === "open";
+  const hint = s.state === "modified" && canReview ? (inReview ? "hint.modified_in_review" : "hint.modified_can_review") : `hint.${s.state}`;
   const recommended = recommendedStep(s.state);
   const reviewRef = s.merge_request ? `${i.provider === "github" ? "#" : "!"}${s.merge_request.iid}` : null;
 
@@ -333,7 +336,7 @@ function renderRepo() {
         "div",
         { class: "state-main" },
         h("span", { class: "badge" }, t(`state.${s.state}`)),
-        h("p", { class: "hint" }, t(`hint.${s.state}`)),
+        h("p", { class: "hint" }, t(hint)),
         h("div", { class: "meta" }, meta),
       ),
       h("button", { type: "button", class: "refresh", title: t("refresh.title"), onclick: () => refresh(true) }, "↻ " + t("refresh")),
@@ -343,7 +346,7 @@ function renderRepo() {
       "div",
       { class: "steps" },
       step(1, "step1", true, getLatestDialog),
-      step(2, "step2", canSave && (s.changed.length === 0 || app.selected.size > 0), saveDialog),
+      step(2, "step2", canSave, saveDialog),
       step(3, "step3", canReview, publishDialog),
     ),
     renderFiles(s),
@@ -496,6 +499,7 @@ async function publishDialog() {
   const defaults = await call("publish_defaults", { dir: app.dir });
   if (!defaults) return;
   const mr = app.status.merge_request;
+  const unsaved = app.status.changed.length;
   const title = h("input", { type: "text", value: mr && mr.state === "open" ? mr.title : defaults.title });
   const description = h("textarea", { rows: 4 }, defaults.description);
   const chosen = new Set(defaults.reviewers.map((r) => r.replace(/^@/, "")));
@@ -540,6 +544,7 @@ async function publishDialog() {
   openDialog(
     t("publish.title"),
     [
+      unsaved ? h("p", { class: "note" }, t("publish.unsaved", { n: unsaved })) : null,
       field(t("publish.request_title"), title),
       field(t("publish.description"), description),
       h("div", { class: "field" }, h("span", {}, t("publish.reviewers")), filter, people, extra),
