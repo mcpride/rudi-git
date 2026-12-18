@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use rudi_git::api::{self, Outcome};
-use rudi_git::{ChangeKind, FileChange, Profile, Status};
+use rudi_git::{ChangeKind, FileChange, Profile, Status, WorkflowItem};
 use rudi_git_native::{NativeHost, block_on};
 use serde::Serialize;
 
@@ -40,6 +40,9 @@ struct Cli {
     /// Folder inside the git working copy (default: the current folder).
     #[arg(long, short = 'C', global = true, env = "RUDI_REPO", value_name = "FOLDER")]
     repo: Option<PathBuf>,
+    /// Use another workflow than the selected one for this call ("standard": the standard workflow).
+    #[arg(long, global = true, value_name = "ID")]
+    workflow: Option<String>,
     /// Print the answers as JSON (the API of the GUI).
     #[arg(long, global = true)]
     json: bool,
@@ -67,6 +70,12 @@ enum Command {
         /// Ask the server for the latest state (git fetch, merge/pull request).
         #[arg(long)]
         online: bool,
+    },
+    /// List the workflows, or select one (its id, or "standard").
+    #[command(name = "workflow", alias = "workflows")]
+    SelectWorkflow {
+        /// The workflow for this working copy from now on.
+        id: Option<String>,
     },
     /// Get the latest version from the server; local changes are set aside.
     #[command(alias = "fetch")]
@@ -157,6 +166,11 @@ impl Cli {
         self.repo.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from(".")).display().to_string()
     }
 
+    /// Parameters of the methods that only need the working copy.
+    fn at(&self, dir: &str) -> api::DirParams {
+        api::DirParams { dir: dir.to_string(), workflow: self.workflow.clone() }
+    }
+
     /// Prints the result (or JSON) and the git commands; an error becomes the message for `main`.
     fn finish<T: Serialize>(&self, o: Outcome<T>, print: impl FnOnce(&T)) -> Result<(), String> {
         if self.json {
@@ -193,11 +207,18 @@ fn host() -> NativeHost {
 
 fn run(cli: &Cli) -> Result<(), String> {
     let dir = cli.dir();
+    let workflow = cli.workflow.clone();
     let command = cli.command.as_ref().unwrap_or(&Command::Status { online: false });
     match command {
-        Command::Status { online } => cli.finish(block_on(api::status(host(), &PROFILE, api::StatusParams { dir, online: *online })), print_status),
+        Command::Status { online } => cli.finish(block_on(api::status(host(), &PROFILE, api::StatusParams { dir, workflow, online: *online })), print_status),
+        Command::SelectWorkflow { id: None } => cli.finish(block_on(api::workflows(host(), &PROFILE, cli.at(&dir))), |items| print_workflows(items)),
+        Command::SelectWorkflow { id: Some(id) } => {
+            let p = api::SelectWorkflowParams { dir: dir.clone(), id: Some(id.clone()) };
+            cli.finish(block_on(api::select_workflow(host(), &PROFILE, p)), |()| println!("Selected workflow: {id}"))?;
+            if cli.json { Ok(()) } else { cli.finish(block_on(api::status(host(), &PROFILE, api::StatusParams { dir, ..Default::default() })), print_status) }
+        }
         Command::Get { branch, commit } => {
-            let p = api::GetLatestParams { dir, branch: branch.clone(), commit: commit.clone() };
+            let p = api::GetLatestParams { dir, workflow, branch: branch.clone(), commit: commit.clone() };
             cli.finish(block_on(api::get_latest(host(), &PROFILE, p)), |r| {
                 if let Some(b) = &r.backup {
                     println!("Local changes were set aside: {b} (git stash list)");
@@ -211,6 +232,7 @@ fn run(cli: &Cli) -> Result<(), String> {
         Command::Save { message, kind, ci_skip, branch, files } => {
             let p = api::SaveParams {
                 dir,
+                workflow,
                 message: message.clone(),
                 kind: kind.clone(),
                 ci_skip: *ci_skip,
@@ -234,6 +256,7 @@ fn run(cli: &Cli) -> Result<(), String> {
         Command::Review { title, description, target, reviewers } => {
             let p = api::PublishParams {
                 dir,
+                workflow,
                 title: title.clone(),
                 description: description.clone(),
                 target: target.clone(),
@@ -244,7 +267,7 @@ fn run(cli: &Cli) -> Result<(), String> {
                 println!("Review request {what}: {} {} ({})", r.reference, r.merge_request.title, r.merge_request.url);
             })
         }
-        Command::Reviewers => cli.finish(block_on(api::reviewers(host(), &PROFILE, api::DirParams { dir })), |users| {
+        Command::Reviewers => cli.finish(block_on(api::reviewers(host(), &PROFILE, cli.at(&dir))), |users| {
             for u in users {
                 println!("{}", u.label());
             }
@@ -254,11 +277,11 @@ fn run(cli: &Cli) -> Result<(), String> {
             let p = api::CloneParams { url: url.clone(), target: target.display().to_string() };
             cli.finish(block_on(api::clone(host(), &PROFILE, p)), |path| println!("Repository cloned: {}", path.display()))
         }
-        Command::Trust => cli.finish(block_on(api::trust(host(), &PROFILE, api::DirParams { dir })), |folder| println!("git trusts the working copy {folder}")),
+        Command::Trust => cli.finish(block_on(api::trust(host(), &PROFILE, cli.at(&dir))), |folder| println!("git trusts the working copy {folder}")),
         Command::Login => login(cli, dir),
-        Command::Logout => cli.finish(block_on(api::logout(host(), &PROFILE, api::DirParams { dir })), |()| println!("The stored access token was removed.")),
+        Command::Logout => cli.finish(block_on(api::logout(host(), &PROFILE, cli.at(&dir))), |()| println!("The stored access token was removed.")),
         Command::Config => config(cli, dir),
-        Command::Init => cli.finish(block_on(api::init(host(), &PROFILE, api::DirParams { dir })), |path| {
+        Command::Init => cli.finish(block_on(api::init(host(), &PROFILE, cli.at(&dir))), |path| {
             println!("Created: {}", path.display());
             println!("Adapt it and commit it to the default branch.");
         }),
@@ -297,10 +320,23 @@ fn print_files(title: &str, files: &[FileChange]) {
     }
 }
 
+fn print_workflows(items: &[WorkflowItem]) {
+    for w in items {
+        let description = if w.description.is_empty() { String::new() } else { format!(" - {}", w.description) };
+        println!("{} {:<16} {}{description}", if w.selected { "*" } else { " " }, w.id.as_deref().unwrap_or("standard"), w.label);
+    }
+}
+
 fn print_status(s: &Status) {
     println!("State:  {}", s.label);
     println!("        {}", s.hint);
     println!("Branch: {} (default branch: {})", s.branch.as_deref().unwrap_or("-"), s.default_branch);
+    if s.workflow.id.is_some() || s.next_workflow.is_some() {
+        println!("Workflow: {} (base branch: {})", s.workflow.label, s.workflow.base_branch);
+    }
+    if let Some(next) = &s.next_workflow {
+        println!("Selected: {} (base branch: {}) - \"rudi-cli get\" switches to it", next.label, next.base_branch);
+    }
     print_files("Changed files (saved by \"rudi-cli save\"):", &s.changed);
     print_files("Other changed files (stay local, set aside by \"rudi-cli get\"):", &s.other_changes);
     if s.unpushed > 0 {
@@ -318,7 +354,7 @@ fn print_status(s: &Status) {
 }
 
 fn login(cli: &Cli, dir: String) -> Result<(), String> {
-    let info = block_on(api::repo_info(host(), &PROFILE, api::DirParams { dir: dir.clone() })).result.map_err(message)?;
+    let info = block_on(api::repo_info(host(), &PROFILE, cli.at(&dir))).result.map_err(message)?;
     let token = if std::io::stdin().is_terminal() {
         if let Some(page) = &info.token_page {
             eprintln!("Create an access token here: {page}");
@@ -329,13 +365,13 @@ fn login(cli: &Cli, dir: String) -> Result<(), String> {
         std::io::stdin().read_to_string(&mut s).map_err(|e| e.to_string())?;
         s
     };
-    cli.finish(block_on(api::login(host(), &PROFILE, api::LoginParams { dir, token: token.trim().to_string() })), |user| {
+    cli.finish(block_on(api::login(host(), &PROFILE, api::LoginParams { dir, workflow: cli.workflow.clone(), token: token.trim().to_string() })), |user| {
         println!("Access token stored, signed in as {}.", user.label());
     })
 }
 
 fn config(cli: &Cli, dir: String) -> Result<(), String> {
-    let info = block_on(api::repo_info(host(), &PROFILE, api::DirParams { dir: dir.clone() }));
+    let info = block_on(api::repo_info(host(), &PROFILE, cli.at(&dir)));
     if cli.json {
         return cli.finish(info, |_| {});
     }
@@ -352,7 +388,7 @@ fn config(cli: &Cli, dir: String) -> Result<(), String> {
     for w in &info.warnings {
         eprintln!("Warning: {w}");
     }
-    let config = block_on(api::config(host(), &PROFILE, api::DirParams { dir })).result.map_err(message)?;
+    let config = block_on(api::config(host(), &PROFILE, cli.at(&dir))).result.map_err(message)?;
     for f in config.files.all() {
         println!("Configuration:  {}", f.display());
     }

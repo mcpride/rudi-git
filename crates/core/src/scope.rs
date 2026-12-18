@@ -2,7 +2,7 @@
 //!
 //! The content is given by patterns (`[content]` in the configuration) and, optionally, by a list
 //! of files that the program determines itself (a translation tool: the files of its project, see
-//! [`crate::Workflow::set_content_files`]):
+//! [`crate::WorkingCopy::set_content_files`]):
 //!
 //! * without a list, the content is every file matching `paths` (all files when `paths` is empty);
 //! * with a list, the content is the listed files plus the files matching `paths`;
@@ -47,7 +47,7 @@ fn compile(pattern: &str) -> Option<Vec<String>> {
 }
 
 /// One segment with `*` and `?`.
-fn segment_matches(pattern: &[u8], name: &[u8]) -> bool {
+pub(crate) fn segment_matches(pattern: &[u8], name: &[u8]) -> bool {
     match (pattern.first(), name.first()) {
         (None, None) => true,
         (Some(b'*'), _) => segment_matches(&pattern[1..], name) || (!name.is_empty() && segment_matches(pattern, &name[1..])),

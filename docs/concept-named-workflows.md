@@ -1,6 +1,7 @@
 # Concept: named workflows
 
-Status: idea for a later version, not implemented.
+Status: implemented ([selection.rs](../crates/core/src/selection.rs),
+[config.rs](../crates/core/src/config.rs)). The VS Code extension does not exist yet.
 
 ## Idea
 
@@ -47,7 +48,9 @@ content.paths = ["i18n"]
 
 - The base branch (`git.default_branch`) is both the starting point and the target of the merge
   request: `publish.target_branch` is empty by default and therefore follows it. So for the
-  git-flow phases a named workflow usually contains just one line.
+  git-flow phases a named workflow usually contains just one line. If the standard workflow has a
+  `publish.target_branch`, a named workflow with its own base branch does not inherit it.
+- `standard` is reserved: it names the standard workflow on the command line.
 - `label` and `description` are for the selection box; `hidden = true` keeps a workflow in the
   file without offering it (e.g. after the release).
 - Files without `[workflows]` work as before; the selection box only appears when there is at
@@ -72,6 +75,10 @@ content.paths = ["i18n"]
   branch (in the git directory, like the merge request cache) and shown with the status, even
   if another one is selected in the meantime. Without that information, a workflow whose branch
   pattern matches the branch is used, and otherwise the standard workflow.
+- **A base branch tells the workflow, too.** Someone edits files on `develop`, selects the
+  release workflow and saves: these changes started from `develop`, so they still belong to the
+  standard workflow. Otherwise all new commits of `develop` would end up in the release. The
+  status names both workflows until the next "get latest version".
 - **Switching keeps everything.** Switching only changes settings. The current branch and
   unsaved changes stay. The next "get latest version" checks out the new base branch with the
   usual backups (stash, backup refs).
@@ -80,31 +87,38 @@ content.paths = ["i18n"]
   on the main branch (everyone follows with their next "get latest version").
 - **A workflow that disappears.** If the selected workflow is no longer in the file, the
   standard workflow applies and the status shows a warning.
+- **A base branch that does not know the workflow.** The configuration is read from the branch that
+  is checked out. If `[workflows.rc]` was only added to `develop` after `rc/2.4` was created, the
+  settings of the standard workflow apply on `rc/2.4`, with a warning; the base branch is
+  remembered and stays the target. To get the other settings too, add the workflow to the
+  configuration of the release branch as well.
 
 ## API and front ends
 
 - New method `workflows` → `[{ id, label, description, selected }]` (the standard workflow with
   `id: null`), and `select_workflow { dir, id }` (`null` = back to the standard workflow).
 - The other methods take an optional `workflow` parameter that overrides the selection for one
-  call (CLI and MCP: `rudi --workflow rc save …`).
-- `RepoInfo` and `Status` include the active workflow (`id`, `label`) and its base branch.
+  call (CLI: `rudi-cli --workflow rc get`). Saving and asking for a review are refused when the
+  current branch belongs to another workflow.
+- The command line lists and selects workflows with `rudi-cli workflow [<id>]`, the MCP server has
+  the tools `workflows` and `select_workflow`.
+- `RepoInfo` and `Status` include the active workflow (`id`, `label`) and its base branch, `Status`
+  also the selected one (`next_workflow`) when "get latest version" will switch to it.
 - GUI: the selection box sits in the header next to the repository. The VS Code extension shows
   it in the status bar.
-- Naming in the code: today the type `Workflow` stands for a working copy with its settings.
-  With named workflows it should become `WorkingCopy`, so that "workflow" only means the
-  settings.
+- Naming in the code: the type for a working copy with its settings is `WorkingCopy` (formerly
+  `Workflow`), so "workflow" only means the settings.
 
 ## For programs that use the library (Susi)
 
 A `Profile` can bring named workflows in its defaults (e.g. "Translations"). The repository can
 override them or add more. Placeholders of the program (`{project}`) work in every workflow.
 
-## Open questions
+## Decisions
 
-- Should a workflow be able to keep content editors away from its base branch even locally
-  (e.g. `main`)? Today the personal branch is created anyway, so nobody commits to the base
-  branch directly.
-- Should a release workflow expire on its own (`until = "2027-03-31"`) instead of being set to
-  `hidden` by hand?
-- Should the status warn when the base branch of a workflow no longer exists on the server
-  (e.g. after the release)?
+- **No commits to a base branch.** Creating a personal branch remains the default behaviour. It
+  also applies to the base branches of all other workflows: they are never treated as a personal
+  branch.
+- **No expiry date** (`until = "…"`): a release workflow is set to `hidden` by hand.
+- **A missing base branch is reported.** The status warns when the configured base branch of the
+  current or the selected workflow does not exist on the server (any more).

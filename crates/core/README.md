@@ -12,10 +12,10 @@ The crate does no I/O itself: git, HTTP, files and the clock are reached through
 trait, so it also runs as WebAssembly. Use `rudi-git-native` for desktop programs.
 
 ```rust,ignore
-use rudi_git::{Profile, StatusOptions, Workflow};
+use rudi_git::{Profile, StatusOptions, WorkingCopy};
 use rudi_git_native::{NativeHost, block_on};
 
-let wf = block_on(Workflow::detect(NativeHost::new(true), dir, &Profile::rudi()))?;
+let wf = block_on(WorkingCopy::detect(NativeHost::new(true), dir, &Profile::rudi()))?;
 let status = block_on(wf.status(StatusOptions::default()))?;
 println!("{}: {}", status.label, status.hint);
 ```

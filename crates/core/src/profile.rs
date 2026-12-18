@@ -88,6 +88,11 @@ impl Profile {
     pub fn merge_request_cache(&self) -> String {
         format!("{}/merge-requests.json", self.git_dir_name)
     }
+
+    /// Workflows the local branches belong to, relative to the git directory (`rudi/branches.json`).
+    pub fn branch_cache(&self) -> String {
+        format!("{}/branches.json", self.git_dir_name)
+    }
 }
 
 impl Default for Profile {

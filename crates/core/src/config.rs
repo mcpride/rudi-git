@@ -8,9 +8,12 @@
 //! 3. working copy: `<git dir>/rudi/local.toml` (inside `.git`, can never be committed).
 //!
 //! The names come from the [`Profile`], and so do the defaults for everything the files leave
-//! out. Keys the workflow does not know stay readable for the program ([`Config::value`]). No file
+//! out. On top of this standard workflow, named workflows (`[workflows.<id>]`) override some
+//! settings ([`Settings`]); the working copy file always has the last word and also keeps the
+//! user's choice (`workflow = "<id>"`). Keys the workflow does not know stay readable for the program ([`Config::value`]). No file
 //! may contain a secret: the access token is configured as a reference ([`crate::secret::TokenRef`]).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -28,9 +31,32 @@ pub struct Config {
     pub content: ContentConfig,
     pub save: SaveConfig,
     pub publish: PublishConfig,
+    /// Name of the standard workflow for the selection box (empty: "Standard").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// Named workflows by their id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub workflows: BTreeMap<String, WorkflowOverrides>,
     /// All merged settings, including keys the workflow does not know (empty for defaults).
     #[serde(skip)]
     pub raw: toml::Table,
+}
+
+/// A named workflow: the settings that differ from the standard workflow.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkflowOverrides {
+    /// Name for the selection box (empty: the id).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Keeps the workflow without offering it (e.g. after the release).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Settings with the structure of [`Config`], e.g. `git.default_branch`.
+    #[serde(flatten)]
+    pub settings: toml::Table,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,7 +83,8 @@ impl Default for ForgeConfig {
 #[serde(default)]
 pub struct GitConfig {
     pub remote: String,
-    /// Empty: the remote's default branch.
+    /// Base branch: new branches start here and merge requests go back to it (empty: the remote's
+    /// default branch).
     pub default_branch: String,
     /// Name of new branches; placeholders `{user}`, `{date}`, `{time}`, `{repo}` and those of the program.
     pub branch_pattern: String,
@@ -205,6 +232,14 @@ assign_as = "reviewers"    # reviewers | assignees | both (GitHub teams can only
 offer_committers = true
 squash = false             # GitLab only (GitHub: repository settings)
 remove_source_branch = true
+
+# Named workflows the user can choose, e.g. for a release phase. They contain only the settings
+# that differ from the ones above; the base branch is also the target of the merge request.
+# [workflows.rc]
+# label = "Release 2.4 - fixes only"
+# description = "Only fixes for the release."
+# hidden = false                       # true: not offered any more
+# git.default_branch = "rc/2.4"
 "#;
 
 async fn read_table<H: Host>(host: &H, path: &Path) -> Result<Option<toml::Table>> {
@@ -245,9 +280,59 @@ fn merge(base: &mut toml::Table, over: toml::Table) {
     }
 }
 
+/// Id of the standard workflow where a workflow is named explicitly (`--workflow standard`).
+pub const STANDARD: &str = "standard";
+
+/// Key of the working copy file with the id of the chosen workflow.
+pub const SELECTION_KEY: &str = "workflow";
+
+/// The configuration of a working copy: the standard workflow and the named ones.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Settings {
+    pub standard: Config,
+    pub named: Vec<NamedWorkflow>,
+    /// Workflow chosen in the working copy file; it may no longer exist.
+    pub selected: Option<String>,
+    pub files: Files,
+}
+
+/// A named workflow with its complete settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedWorkflow {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub hidden: bool,
+    pub config: Config,
+}
+
+fn to_config(table: toml::Table) -> Result<Config> {
+    let mut config: Config = toml::Value::Table(table.clone()).try_into().map_err(|e: toml::de::Error| Error::Config(e.to_string()))?;
+    config.raw = table;
+    config.validate()?;
+    Ok(config)
+}
+
+/// Settings of a named workflow: the shared settings, its overrides, then the working copy file.
+fn named_config(shared: &toml::Table, overrides: &WorkflowOverrides, local: &toml::Table) -> Result<Config> {
+    let mut merged = shared.clone();
+    let has = |section: &str, key: &str| overrides.settings.get(section).and_then(|s| s.get(key)).is_some();
+    if has("git", "default_branch")
+        && !has("publish", "target_branch")
+        && let Some(publish) = merged.get_mut("publish").and_then(toml::Value::as_table_mut)
+    {
+        // Changes go back to the branch they started from, not to the target of the standard workflow.
+        publish.remove("target_branch");
+    }
+    merge(&mut merged, overrides.settings.clone());
+    merge(&mut merged, local.clone());
+    to_config(merged)
+}
+
 /// Loads and merges the configuration files that exist on top of the profile's defaults.
-/// Of the repository files `repo`, the first one that exists is read.
-pub async fn load<H: Host>(host: &H, profile: &Profile, user: Option<&Path>, repo: &[PathBuf], local: &Path) -> Result<(Config, Files)> {
+/// Of the repository files `repo`, the first one that exists is read. Every named workflow is
+/// checked, so that a mistake does not wait for the first user who chooses it.
+pub async fn load<H: Host>(host: &H, profile: &Profile, user: Option<&Path>, repo: &[PathBuf], local: &Path) -> Result<Settings> {
     let mut files = Files::default();
     let mut merged = toml::Table::try_from(&profile.defaults).map_err(|e| Error::Config(e.to_string()))?;
     if let Some(u) = user
@@ -263,14 +348,45 @@ pub async fn load<H: Host>(host: &H, profile: &Profile, user: Option<&Path>, rep
             break;
         }
     }
+    let mut personal = toml::Table::new();
     if let Some(t) = read_table(host, local).await? {
         files.local = Some(local.to_path_buf());
-        merge(&mut merged, t);
+        personal = t;
     }
-    let mut config: Config = toml::Value::Table(merged.clone()).try_into().map_err(|e: toml::de::Error| Error::Config(e.to_string()))?;
-    config.raw = merged;
-    config.validate()?;
-    Ok((config, files))
+    let selected = match personal.remove(SELECTION_KEY) {
+        Some(toml::Value::String(id)) => Some(id.trim().to_string()).filter(|id| !id.is_empty() && id != STANDARD),
+        Some(_) => return Err(Error::Config(tf!("{path}: \"workflow\" must be the name of a workflow", path = local.display()))),
+        None => None,
+    };
+    let shared = merged.clone();
+    merge(&mut merged, personal.clone());
+    let standard = to_config(merged)?;
+    let mut named = Vec::new();
+    for (id, w) in &standard.workflows {
+        let invalid = |e: String| Error::Config(format!("workflows.{id}: {e}"));
+        if id.trim().is_empty() || id == STANDARD {
+            return Err(invalid(tf!("\"{id}\" is not a possible name for a workflow", id = id)));
+        }
+        let config = named_config(&shared, w, &personal).map_err(|e| invalid(e.to_string()))?;
+        let label = if w.label.trim().is_empty() { id.clone() } else { w.label.trim().to_string() };
+        named.push(NamedWorkflow { id: id.clone(), label, description: w.description.trim().to_string(), hidden: w.hidden, config });
+    }
+    Ok(Settings { standard, named, selected, files })
+}
+
+/// The working copy file with another chosen workflow (`None`: the standard one); everything
+/// else in it, also comments, stays as it is.
+pub fn with_selection(text: &str, id: Option<&str>) -> Result<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| Error::Config(e.to_string()))?;
+    match id {
+        Some(id) => {
+            doc.insert(SELECTION_KEY, toml_edit::value(id));
+        }
+        None => {
+            doc.remove(SELECTION_KEY);
+        }
+    }
+    Ok(doc.to_string())
 }
 
 impl Config {
@@ -339,6 +455,10 @@ mod tests {
     use crate::testing::FakeHost;
 
     fn load_files(host: &FakeHost) -> Result<(Config, Files)> {
+        load_settings(host).map(|s| (s.standard, s.files))
+    }
+
+    fn load_settings(host: &FakeHost) -> Result<Settings> {
         pollster::block_on(load(
             host,
             &Profile::rudi(),
@@ -389,7 +509,7 @@ mod tests {
         let mut profile = Profile::rudi();
         profile.defaults.git.branch_pattern = "l10n/{user}/{date}".into();
         profile.defaults.save.message = "Update translations ({project})".into();
-        let (c, _) = pollster::block_on(load(&host, &profile, None, &[PathBuf::from("/r/.rudi/workflow.toml")], Path::new("/none"))).unwrap();
+        let c = pollster::block_on(load(&host, &profile, None, &[PathBuf::from("/r/.rudi/workflow.toml")], Path::new("/none"))).unwrap().standard;
         assert_eq!(c.git.branch_pattern, "l10n/{user}/{date}", "defaults of the profile");
         assert_eq!(c.git.remote, "origin");
         assert_eq!(c.value("save.build").and_then(toml::Value::as_bool), Some(false), "keys of the program stay readable");
@@ -397,6 +517,76 @@ mod tests {
         assert!(c.value("save.nothing").is_none());
         let text = c.to_toml();
         assert!(text.contains("build = false") && text.contains("l10n/{user}/{date}"), "{text}");
+    }
+
+    const NAMED: &str = r#"
+[git]
+default_branch = "develop"
+[publish]
+reviewers = ["anna"]
+target_branch = "integration"
+[workflows.rc]
+label = "Release 2.4"
+description = "Only fixes"
+git.default_branch = "rc/2.4"
+publish.reviewers = ["bob"]
+[workflows.translations]
+git.branch_pattern = "l10n/{user}/{date}"
+content.paths = ["i18n"]
+"#;
+
+    #[test]
+    fn named_workflows_override_the_standard_one() {
+        let host = FakeHost::default();
+        host.put("/r/.config/rudi.toml", NAMED);
+        host.put("/r/.git/rudi/local.toml", "workflow = \"rc\"\n[save]\nci_skip = true\n[publish]\nreviewers = [\"me\"]\n");
+        let s = load_settings(&host).unwrap();
+        assert_eq!(s.selected.as_deref(), Some("rc"));
+        assert_eq!((s.standard.git.default_branch.as_str(), s.standard.publish.target_branch.as_str()), ("develop", "integration"));
+        let [rc, translations] = s.named.as_slice() else { panic!("{:?}", s.named) };
+        assert_eq!((rc.id.as_str(), rc.label.as_str(), rc.description.as_str(), rc.hidden), ("rc", "Release 2.4", "Only fixes", false));
+        assert_eq!(rc.config.git.default_branch, "rc/2.4");
+        assert_eq!(rc.config.publish.target_branch, "", "back to its own base branch");
+        assert_eq!(rc.config.publish.reviewers, ["me"], "personal settings always win");
+        assert!(rc.config.save.ci_skip);
+        assert_eq!((translations.label.as_str(), translations.config.git.default_branch.as_str()), ("translations", "develop"));
+        assert_eq!(translations.config.publish.target_branch, "integration", "same base branch, same target");
+        assert_eq!(translations.config.content.paths, ["i18n"]);
+    }
+
+    #[test]
+    fn named_workflows_of_the_profile_and_mistakes() {
+        let mut profile = Profile::rudi();
+        let settings = "content.paths = [\"*.xlf\"]\nsave.message = \"Translate\"\n".parse().unwrap();
+        profile.defaults.workflows.insert("translations".into(), WorkflowOverrides { label: "Translations".into(), settings, ..Default::default() });
+        let host = FakeHost::default();
+        host.put("/r/.config/rudi.toml", "[workflows.translations]\nsave.message = \"Localize\"\n[workflows.rc]\nhidden = true\n");
+        let s = pollster::block_on(load(&host, &profile, None, &[PathBuf::from("/r/.config/rudi.toml")], Path::new("/none"))).unwrap();
+        let t = &s.named[1];
+        assert_eq!((t.label.as_str(), t.config.save.message.as_str()), ("Translations", "Localize"), "the repository overrides the program");
+        assert_eq!(t.config.content.paths, ["*.xlf"]);
+        assert!(s.named[0].hidden);
+
+        let check = |text: &str| {
+            let host = FakeHost::default();
+            host.put("/r/.config/rudi.toml", text);
+            load_settings(&host).unwrap_err().to_string()
+        };
+        assert!(check("[workflows.rc]\ngit.branch_pattern = \"\"\n").starts_with("workflows.rc: "));
+        assert!(check("[workflows.standard]\nhidden = true\n").contains("standard"));
+        assert!(check("[workflows.rc]\nforge.token = \"glpat-abc\"\n").contains("workflows.rc.forge.token"));
+    }
+
+    #[test]
+    fn selection_keeps_the_rest_of_the_file() {
+        let file = "# mine\n[save]\nci_skip = true # always\n";
+        let chosen = with_selection(file, Some("rc")).unwrap();
+        assert!(chosen.contains("workflow = \"rc\"") && chosen.contains("# mine") && chosen.contains("# always"), "{chosen}");
+        let table: toml::Table = chosen.parse().unwrap();
+        assert_eq!(table["workflow"].as_str(), Some("rc"), "a top-level key: {chosen}");
+        let other = with_selection(&chosen, Some("x")).unwrap();
+        assert_eq!(other.matches("workflow").count(), 1);
+        assert_eq!(with_selection("workflow = \"rc\"\n", None).unwrap().trim(), "");
     }
 
     #[test]

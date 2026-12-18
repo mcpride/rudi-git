@@ -9,6 +9,8 @@
 //! |---|---|---|
 //! | `repo_info` | [`DirParams`] | [`RepoInfo`] |
 //! | `status` | [`StatusParams`] | [`Status`] |
+//! | `workflows` | [`DirParams`] | list of [`WorkflowItem`]: the standard workflow (`id` is `null`) and the named ones |
+//! | `select_workflow` | [`SelectWorkflowParams`] | `null`; `get_latest` then switches to the workflow |
 //! | `versions` | [`DirParams`] | [`Versions`]: branches and tags for `get_latest` |
 //! | `get_latest` | [`GetLatestParams`] | [`GetLatestReport`] |
 //! | `save_defaults` | [`DirParams`] | [`SaveOptions`]; `branch` is the one `save` uses when none is given |
@@ -33,8 +35,9 @@ use crate::config::Files;
 use crate::forge::User;
 use crate::host::Host;
 use crate::profile::Profile;
+use crate::selection::WorkflowItem;
 use crate::workflow::{
-    self, GetLatestOptions, GetLatestReport, PublishOptions, PublishReport, RepoInfo, SaveOptions, SaveReport, Status, StatusOptions, Versions, Workflow,
+    self, GetLatestOptions, GetLatestReport, PublishOptions, PublishReport, RepoInfo, SaveOptions, SaveReport, Status, StatusOptions, Versions, WorkingCopy,
 };
 use crate::{Error, Result, tf};
 
@@ -42,6 +45,8 @@ use crate::{Error, Result, tf};
 pub const METHODS: &[&str] = &[
     "repo_info",
     "status",
+    "workflows",
+    "select_workflow",
     "versions",
     "get_latest",
     "save_defaults",
@@ -62,12 +67,18 @@ pub const METHODS: &[&str] = &[
 pub struct DirParams {
     /// Folder inside the git working copy (absolute path).
     pub dir: String,
+    /// Id of another workflow for this call, or `standard` (default: the selected one).
+    #[serde(default)]
+    pub workflow: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusParams {
     /// Folder inside the git working copy (absolute path).
     pub dir: String,
+    /// Id of another workflow for this call, or `standard` (default: the selected one).
+    #[serde(default)]
+    pub workflow: Option<String>,
     /// Ask the server: git fetch and the state of the merge/pull request (default false).
     #[serde(default)]
     pub online: bool,
@@ -77,6 +88,9 @@ pub struct StatusParams {
 pub struct GetLatestParams {
     /// Folder inside the git working copy (absolute path).
     pub dir: String,
+    /// Id of another workflow for this call, or `standard` (default: the selected one).
+    #[serde(default)]
+    pub workflow: Option<String>,
     /// Branch to check out (default: the default branch).
     #[serde(default)]
     pub branch: Option<String>,
@@ -89,6 +103,9 @@ pub struct GetLatestParams {
 pub struct SaveParams {
     /// Folder inside the git working copy (absolute path).
     pub dir: String,
+    /// Id of another workflow for this call, or `standard` (default: the selected one).
+    #[serde(default)]
+    pub workflow: Option<String>,
     /// Short description of the changes (default: from the configuration).
     #[serde(default)]
     pub message: Option<String>,
@@ -110,6 +127,9 @@ pub struct SaveParams {
 pub struct PublishParams {
     /// Folder inside the git working copy (absolute path).
     pub dir: String,
+    /// Id of another workflow for this call, or `standard` (default: the selected one).
+    #[serde(default)]
+    pub workflow: Option<String>,
     /// Title of the merge/pull request (default: from the configuration).
     #[serde(default)]
     pub title: Option<String>,
@@ -128,6 +148,9 @@ pub struct PublishParams {
 pub struct LoginParams {
     /// Folder inside the git working copy (absolute path).
     pub dir: String,
+    /// Id of another workflow for this call, or `standard` (default: the selected one).
+    #[serde(default)]
+    pub workflow: Option<String>,
     /// Personal access token of the server.
     pub token: String,
 }
@@ -138,6 +161,15 @@ pub struct CloneParams {
     pub url: String,
     /// New folder for the working copy (absolute path; its parent folder must exist).
     pub target: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectWorkflowParams {
+    /// Folder inside the git working copy (absolute path).
+    pub dir: String,
+    /// Id of the workflow (`null` or `standard`: the standard workflow).
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 /// The effective configuration.
@@ -199,8 +231,8 @@ impl<T: Serialize> From<Outcome<T>> for Reply {
     }
 }
 
-async fn with<H: Host, T>(host: H, profile: &Profile, dir: &str, f: impl AsyncFnOnce(&Workflow<H>) -> Result<T>) -> Outcome<T> {
-    match Workflow::detect(host, Path::new(dir.trim()), profile).await {
+async fn with<H: Host, T>(host: H, profile: &Profile, dir: &str, workflow: &Option<String>, f: impl AsyncFnOnce(&WorkingCopy<H>) -> Result<T>) -> Outcome<T> {
+    match WorkingCopy::detect_with(host, Path::new(dir.trim()), profile, workflow.as_deref()).await {
         Ok(wf) => {
             let result = f(&wf).await;
             Outcome { result, log: wf.take_log() }
@@ -210,23 +242,31 @@ async fn with<H: Host, T>(host: H, profile: &Profile, dir: &str, f: impl AsyncFn
 }
 
 pub async fn repo_info<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<RepoInfo> {
-    with(host, profile, &p.dir, async |wf| Ok(wf.info().await)).await
+    with(host, profile, &p.dir, &p.workflow, async |wf| Ok(wf.info().await)).await
 }
 
 pub async fn status<H: Host>(host: H, profile: &Profile, p: StatusParams) -> Outcome<Status> {
-    with(host, profile, &p.dir, async |wf| wf.status(StatusOptions { fetch: p.online, online: p.online }).await).await
+    with(host, profile, &p.dir, &p.workflow, async |wf| wf.status(StatusOptions { fetch: p.online, online: p.online }).await).await
+}
+
+pub async fn workflows<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<Vec<WorkflowItem>> {
+    with(host, profile, &p.dir, &p.workflow, async |wf| Ok(wf.workflows())).await
+}
+
+pub async fn select_workflow<H: Host>(host: H, profile: &Profile, p: SelectWorkflowParams) -> Outcome<()> {
+    with(host, profile, &p.dir, &None, async |wf| wf.select_workflow(p.id.as_deref()).await).await
 }
 
 pub async fn versions<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<Versions> {
-    with(host, profile, &p.dir, async |wf| Ok(wf.versions().await)).await
+    with(host, profile, &p.dir, &p.workflow, async |wf| Ok(wf.versions().await)).await
 }
 
 pub async fn get_latest<H: Host>(host: H, profile: &Profile, p: GetLatestParams) -> Outcome<GetLatestReport> {
-    with(host, profile, &p.dir, async |wf| wf.get_latest(&GetLatestOptions { branch: p.branch, commit: p.commit }).await).await
+    with(host, profile, &p.dir, &p.workflow, async |wf| wf.get_latest(&GetLatestOptions { branch: p.branch, commit: p.commit }).await).await
 }
 
 pub async fn save_defaults<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<SaveOptions> {
-    with(host, profile, &p.dir, async |wf| {
+    with(host, profile, &p.dir, &p.workflow, async |wf| {
         let mut opts = wf.save_defaults().await;
         opts.branch = Some(wf.save_branch().await);
         Ok(opts)
@@ -235,7 +275,7 @@ pub async fn save_defaults<H: Host>(host: H, profile: &Profile, p: DirParams) ->
 }
 
 pub async fn save<H: Host>(host: H, profile: &Profile, p: SaveParams) -> Outcome<SaveReport> {
-    with(host, profile, &p.dir, async |wf| {
+    with(host, profile, &p.dir, &p.workflow, async |wf| {
         let mut opts = wf.save_defaults().await;
         if let Some(m) = p.message {
             opts.message = m;
@@ -254,11 +294,11 @@ pub async fn save<H: Host>(host: H, profile: &Profile, p: SaveParams) -> Outcome
 }
 
 pub async fn publish_defaults<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<PublishOptions> {
-    with(host, profile, &p.dir, async |wf| Ok(wf.publish_defaults().await)).await
+    with(host, profile, &p.dir, &p.workflow, async |wf| Ok(wf.publish_defaults().await)).await
 }
 
 pub async fn reviewers<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<Vec<User>> {
-    with(host, profile, &p.dir, async |wf| {
+    with(host, profile, &p.dir, &p.workflow, async |wf| {
         let forge = wf.forge().await?;
         wf.reviewer_candidates(&forge).await
     })
@@ -266,7 +306,7 @@ pub async fn reviewers<H: Host>(host: H, profile: &Profile, p: DirParams) -> Out
 }
 
 pub async fn publish<H: Host>(host: H, profile: &Profile, p: PublishParams) -> Outcome<PublishReport> {
-    with(host, profile, &p.dir, async |wf| {
+    with(host, profile, &p.dir, &p.workflow, async |wf| {
         let mut opts = wf.publish_defaults().await;
         if let Some(v) = p.title {
             opts.title = v;
@@ -287,19 +327,19 @@ pub async fn publish<H: Host>(host: H, profile: &Profile, p: PublishParams) -> O
 }
 
 pub async fn login<H: Host>(host: H, profile: &Profile, p: LoginParams) -> Outcome<User> {
-    with(host, profile, &p.dir, async |wf| wf.sign_in(&p.token).await).await
+    with(host, profile, &p.dir, &p.workflow, async |wf| wf.sign_in(&p.token).await).await
 }
 
 pub async fn logout<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<()> {
-    with(host, profile, &p.dir, async |wf| wf.sign_out().await).await
+    with(host, profile, &p.dir, &p.workflow, async |wf| wf.sign_out().await).await
 }
 
 pub async fn init<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<PathBuf> {
-    with(host, profile, &p.dir, async |wf| wf.init_config().await).await
+    with(host, profile, &p.dir, &p.workflow, async |wf| wf.init_config().await).await
 }
 
 pub async fn config<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<ConfigInfo> {
-    with(host, profile, &p.dir, async |wf| Ok(ConfigInfo { files: wf.config_files().clone(), toml: wf.config().to_toml() })).await
+    with(host, profile, &p.dir, &p.workflow, async |wf| Ok(ConfigInfo { files: wf.config_files().clone(), toml: wf.config().to_toml() })).await
 }
 
 pub async fn clone<H: Host>(host: H, _profile: &Profile, p: CloneParams) -> Outcome<PathBuf> {
@@ -335,6 +375,8 @@ pub async fn call<H: Host>(host: H, profile: &Profile, method: &str, p: Value) -
     match method {
         "repo_info" => run!(repo_info),
         "status" => run!(status),
+        "workflows" => run!(workflows),
+        "select_workflow" => run!(select_workflow),
         "versions" => run!(versions),
         "get_latest" => run!(get_latest),
         "save_defaults" => run!(save_defaults),

@@ -42,12 +42,24 @@ pub struct RudiServer {
 pub struct DirInput {
     /// Folder inside the git working copy (default: the folder Rudi was started for).
     pub dir: Option<String>,
+    /// Id of another workflow for this call, see workflows (default: the selected one; "standard": the standard workflow).
+    pub workflow: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SelectWorkflowInput {
+    /// Folder inside the git working copy (default: the folder Rudi was started for).
+    pub dir: Option<String>,
+    /// Id of the workflow, see workflows (default: the standard workflow).
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct StatusInput {
     /// Folder inside the git working copy (default: the folder Rudi was started for).
     pub dir: Option<String>,
+    /// Id of another workflow for this call, see workflows (default: the selected one; "standard": the standard workflow).
+    pub workflow: Option<String>,
     /// Ask the server: git fetch and the state of the merge/pull request (default false).
     pub online: Option<bool>,
 }
@@ -56,6 +68,8 @@ pub struct StatusInput {
 pub struct GetLatestInput {
     /// Folder inside the git working copy (default: the folder Rudi was started for).
     pub dir: Option<String>,
+    /// Id of another workflow for this call, see workflows (default: the selected one; "standard": the standard workflow).
+    pub workflow: Option<String>,
     /// Branch to check out (default: the default branch).
     pub branch: Option<String>,
     /// Commit or tag to check out read-only (overrides branch).
@@ -66,6 +80,8 @@ pub struct GetLatestInput {
 pub struct SaveInput {
     /// Folder inside the git working copy (default: the folder Rudi was started for).
     pub dir: Option<String>,
+    /// Id of another workflow for this call, see workflows (default: the selected one; "standard": the standard workflow).
+    pub workflow: Option<String>,
     /// Short description of the changes (default: from the configuration).
     pub message: Option<String>,
     /// Kind of change: feat (new content), fix (corrections), docs, chore or "" (default: from the configuration).
@@ -82,6 +98,8 @@ pub struct SaveInput {
 pub struct ReviewInput {
     /// Folder inside the git working copy (default: the folder Rudi was started for).
     pub dir: Option<String>,
+    /// Id of another workflow for this call, see workflows (default: the selected one; "standard": the standard workflow).
+    pub workflow: Option<String>,
     /// Title of the merge/pull request (default: from the configuration).
     pub title: Option<String>,
     /// Description (default: from the configuration).
@@ -136,50 +154,64 @@ impl RudiServer {
         description = "Facts about the working copy: server (GitLab/GitHub), project, default branch, whether an access token is stored, the content scope."
     )]
     async fn repo_info(&self, Parameters(i): Parameters<DirInput>) -> Result<String, String> {
-        self.call("repo_info", json!({ "dir": self.dir(i.dir) })).await
+        self.call("repo_info", json!({ "dir": self.dir(i.dir), "workflow": i.workflow })).await
     }
 
     #[tool(
         description = "State of the working copy (up_to_date, update_available, modified, saved, in_review, published, detached) with a hint what to do next, the changed content files, other changed files (not saved), the merge/pull request. can_review tells whether request_review is possible; changed files do not prevent it."
     )]
     async fn status(&self, Parameters(i): Parameters<StatusInput>) -> Result<String, String> {
-        self.call("status", json!({ "dir": self.dir(i.dir), "online": i.online.unwrap_or(false) })).await
+        self.call("status", json!({ "dir": self.dir(i.dir), "workflow": i.workflow, "online": i.online.unwrap_or(false) })).await
     }
 
     #[tool(
         description = "Get the latest version from the server and check out the default branch. Local changes that are not saved on the server are SET ASIDE (git stash); only use it when the state is update_available, published or detached, or the user asks for it."
     )]
     async fn get_latest(&self, Parameters(i): Parameters<GetLatestInput>) -> Result<String, String> {
-        self.call("get_latest", json!({ "dir": self.dir(i.dir), "branch": i.branch, "commit": i.commit })).await
+        self.call("get_latest", json!({ "dir": self.dir(i.dir), "workflow": i.workflow, "branch": i.branch, "commit": i.commit })).await
+    }
+
+    #[tool(
+        description = "The workflows of the repository (e.g. for a release phase): id (null: the standard workflow), label, description, and which one is selected."
+    )]
+    async fn workflows(&self, Parameters(i): Parameters<DirInput>) -> Result<String, String> {
+        self.call("workflows", json!({ "dir": self.dir(i.dir), "workflow": i.workflow })).await
+    }
+
+    #[tool(
+        description = "Select a workflow for this working copy; only when the user asks for it. Files and branch stay as they are, get_latest then switches to the base branch of the workflow. Changes on the current branch keep their workflow."
+    )]
+    async fn select_workflow(&self, Parameters(i): Parameters<SelectWorkflowInput>) -> Result<String, String> {
+        self.call("select_workflow", json!({ "dir": self.dir(i.dir), "id": i.id })).await
     }
 
     #[tool(description = "Save the changed content files on the server: commit and push to the user's personal branch (created when needed).")]
     async fn save_changes(&self, Parameters(i): Parameters<SaveInput>) -> Result<String, String> {
-        let p = json!({ "dir": self.dir(i.dir), "message": i.message, "kind": i.kind, "ci_skip": i.ci_skip, "branch": i.branch, "files": i.files });
+        let p = json!({ "dir": self.dir(i.dir), "workflow": i.workflow, "message": i.message, "kind": i.kind, "ci_skip": i.ci_skip, "branch": i.branch, "files": i.files });
         self.call("save", p).await
     }
 
     #[tool(description = "People who can review the changes (project members; recent authors of the changed files first).")]
     async fn reviewer_candidates(&self, Parameters(i): Parameters<DirInput>) -> Result<String, String> {
-        self.call("reviewers", json!({ "dir": self.dir(i.dir) })).await
+        self.call("reviewers", json!({ "dir": self.dir(i.dir), "workflow": i.workflow })).await
     }
 
     #[tool(
         description = "Ask for a review: create or update the merge request (GitLab) or pull request (GitHub) of the saved changes. Changed files that are not saved stay local and are not part of it."
     )]
     async fn request_review(&self, Parameters(i): Parameters<ReviewInput>) -> Result<String, String> {
-        let p = json!({ "dir": self.dir(i.dir), "title": i.title, "description": i.description, "target": i.target, "reviewers": i.reviewers });
+        let p = json!({ "dir": self.dir(i.dir), "workflow": i.workflow, "title": i.title, "description": i.description, "target": i.target, "reviewers": i.reviewers });
         self.call("publish", p).await
     }
 
     #[tool(description = "The effective workflow configuration (TOML) and the files it comes from.")]
     async fn config(&self, Parameters(i): Parameters<DirInput>) -> Result<String, String> {
-        self.call("config", json!({ "dir": self.dir(i.dir) })).await
+        self.call("config", json!({ "dir": self.dir(i.dir), "workflow": i.workflow })).await
     }
 
     #[tool(description = "Create the configuration template .config/rudi.toml in the working copy (for developers; commit it afterwards).")]
     async fn init_config(&self, Parameters(i): Parameters<DirInput>) -> Result<String, String> {
-        self.call("init", json!({ "dir": self.dir(i.dir) })).await
+        self.call("init", json!({ "dir": self.dir(i.dir), "workflow": i.workflow })).await
     }
 
     #[tool(description = "Clone a repository into a new folder.")]

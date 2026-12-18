@@ -19,7 +19,7 @@ flowchart LR
     end
     subgraph core["rudi-git"]
         api["api::call(method, params)"]
-        wf["Workflow"]
+        wf["WorkingCopy"]
         forge["GitLab / GitHub"]
     end
     host{{"Host trait"}}
@@ -58,8 +58,9 @@ which keeps the trait implementable for `wasm-bindgen` types.
 ### The JSON API
 
 [api.rs](../crates/core/src/api.rs) maps method names and JSON parameters to the workflow:
-`repo_info`, `status`, `versions`, `get_latest`, `save_defaults`, `save`, `publish_defaults`, `reviewers`,
-`publish`, `login`, `logout`, `init`, `config`, `clone`, `trust`. Every answer is a `Reply`:
+`repo_info`, `status`, `workflows`, `select_workflow`, `versions`, `get_latest`, `save_defaults`,
+`save`, `publish_defaults`, `reviewers`, `publish`, `login`, `logout`, `init`, `config`, `clone`,
+`trust`. Every answer is a `Reply`:
 
 ```json
 { "result": { "state": "modified", "changed": [ { "path": "docs/faq.md", "kind": "modified" } ], "…": "…" },
@@ -112,6 +113,11 @@ generated files): `can_review` of the status is true as soon as all commits of t
 the server and it is not merged yet, also in the state `modified`. Saving stays possible while the
 merge request is open; the new commits become part of it.
 
+Named workflows (e.g. for a release phase) override some settings. The selected one is stored in
+`.git/rudi/local.toml`; which one applies depends on the current branch
+([selection.rs](../crates/core/src/selection.rs)), whose origin is remembered in
+`.git/rudi/branches.json`. See [concept-named-workflows.md](concept-named-workflows.md).
+
 Differences to Susi:
 
 - **Content scope instead of project files.** Susi saved the files of a translation project;
@@ -138,12 +144,12 @@ repositories, stored tokens and branch names working with these hooks:
 | Need | API |
 |---|---|
 | Configuration in the same file as Rudi (`.config/rudi.toml`), older places as a fallback | `Profile::config_file`, `Profile::fallback_config_files` |
-| Own file and folder names, environment variable, credential user, backup names, defaults and `init` template | `Profile` ([profile.rs](../crates/core/src/profile.rs)), passed to `Workflow::detect` and every `api` function |
+| Own file and folder names, environment variable, credential user, backup names, defaults and `init` template | `Profile` ([profile.rs](../crates/core/src/profile.rs)), passed to `WorkingCopy::detect` and every `api` function |
 | Settings of the program in the same file (`[review] build = true`) | unknown keys are kept: `Config::value("review.build")`, `Config::to_toml()` |
-| Content = the files of the open project | `Workflow::set_content_files(paths)` (plus the `content.paths` patterns), `Workflow::content_path(file)` turns a file path into a working copy path |
-| Own placeholders (`{project}`) in branch pattern, commit message, title | `Workflow::set_var("project", …)` |
+| Content = the files of the open project | `WorkingCopy::set_content_files(paths)` (plus the `content.paths` patterns), `WorkingCopy::content_path(file)` turns a file path into a working copy path |
+| Own placeholders (`{project}`) in branch pattern, commit message, title | `WorkingCopy::set_var("project", …)` |
 | Messages in the user's language | `i18n::set_translator(|english| …)`: every message is an English template with named placeholders, filled in after translation |
-| Workflow only where a developer prepared it | `Workflow::detect_configured` returns `None` without configuration, without running git |
+| Workflow only where a developer prepared it | `WorkingCopy::detect_configured` returns `None` without configuration, without running git |
 | Other secrets kept like the access token (API keys) | `secret::fill`, `secret::store_as`, `secret::forget_as` |
 
 ```rust
@@ -156,7 +162,7 @@ profile.token_env = "SUSI_FORGE_TOKEN".into();
 profile.credential_user = "susi-token".into();
 profile.defaults.git.branch_pattern = "l10n/{project}/{user}".into();
 
-if let Some(mut wf) = block_on(Workflow::detect_configured(NativeHost::new(true), &project_dir, &profile))? {
+if let Some(mut wf) = block_on(WorkingCopy::detect_configured(NativeHost::new(true), &project_dir, &profile))? {
     wf.set_var("project", &project_name);
     let files: Vec<String> = project_files.iter().filter_map(|f| wf.content_path(f)).collect();
     wf.set_content_files(files);
@@ -174,8 +180,6 @@ if let Some(mut wf) = block_on(Workflow::detect_configured(NativeHost::new(true)
 
 ## Possible next steps
 
-- Several named workflows in one configuration, selectable in the app (git-flow phases,
-  translations, …): see [concept-named-workflows.md](concept-named-workflows.md).
 - Restore a backup from the app (list `rudi backup` stashes, apply one).
 - Show a diff of a changed file; open files in the system's editor.
 - Update the personal branch from the default branch when the server has moved on (today the

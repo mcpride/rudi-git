@@ -329,8 +329,14 @@ input[type="checkbox"] {
 }
 
 .language,
-.theme {
+.theme,
+.workflow {
   width: auto;
+}
+
+.workflow {
+  max-width: 16rem;
+  text-overflow: ellipsis;
 }
 
 /* ------------------------------------------------------------ main */

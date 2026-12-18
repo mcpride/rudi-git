@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use rudi_git::forge::MergeRequestQuery;
 use rudi_git::{
     ChangeKind, Forge, GetLatestOptions, MergeRequest, MergeRequestDraft, MergeRequestState, Profile, PublishOptions, SaveOptions, State, StatusOptions, User,
-    Workflow, api,
+    WorkingCopy, api,
 };
 use rudi_git_native::{NativeHost, block_on};
 
@@ -32,8 +32,8 @@ fn host() -> NativeHost {
     NativeHost::new(false).with_config_dir(None)
 }
 
-fn detect(dir: &Path) -> Workflow<NativeHost> {
-    block_on(Workflow::detect(host(), dir, &Profile::rudi())).unwrap()
+fn detect(dir: &Path) -> WorkingCopy<NativeHost> {
+    block_on(WorkingCopy::detect(host(), dir, &Profile::rudi())).unwrap()
 }
 
 /// Server repository, a developer's clone (seeded with content) and the editor's clone.
@@ -112,7 +112,7 @@ impl Forge for FakeForge {
 }
 
 /// Publish: create, then update the merge request.
-fn check_publish(wf: &Workflow<NativeHost>, branch: &str) {
+fn check_publish(wf: &WorkingCopy<NativeHost>, branch: &str) {
     let forge = FakeForge::default();
     let mut popts = block_on(wf.publish_defaults());
     popts.reviewers = vec!["@bob".into()];
@@ -135,7 +135,7 @@ fn get_save_publish_cycle() {
     let tmp = tempfile::tempdir().unwrap();
     let (dev, work) = setup(tmp.path());
     assert!(detect(&dev).configured(), "the developer clone is configured as well");
-    let not_a_repo = block_on(Workflow::detect(host(), tmp.path(), &Profile::rudi())).err().unwrap();
+    let not_a_repo = block_on(WorkingCopy::detect(host(), tmp.path(), &Profile::rudi())).err().unwrap();
     assert_eq!(not_a_repo.kind(), "not_a_repository");
     let wf = detect(&work.join("docs"));
     assert_eq!(block_on(wf.default_branch()), "main");
@@ -297,6 +297,162 @@ fn other_versions_and_branch_names() {
     assert!(!save("topic/FAQ-12").unwrap().created_branch);
 }
 
+const WORKFLOWS: &str = r#"[forge]
+provider = "gitlab"
+url = "https://gitlab.example.com"
+project = "group/app"
+token = "none"
+[git]
+default_branch = "develop"
+[content]
+paths = ["docs"]
+[workflows.rc]
+label = "Release 2.4"
+git.default_branch = "rc/2.4"
+save.semantic_prefix = "fix"
+[workflows.old]
+hidden = true
+"#;
+
+/// The branches `develop` (standard workflow) and `rc/2.4`, whose configuration is `rc_config`.
+fn setup_workflows(tmp: &Path, rc_config: &str) -> (PathBuf, PathBuf) {
+    let (dev, work) = setup(tmp);
+    let commit = |branch: &str, config: &str| {
+        git(&dev, &["switch", "-q", "-c", branch, "main"]);
+        std::fs::write(dev.join(".config").join("rudi.toml"), config).unwrap();
+        std::fs::write(dev.join("docs").join("index.md"), format!("# {branch}\n")).unwrap();
+        git(&dev, &["commit", "-q", "-am", branch]);
+        git(&dev, &["push", "-q", "origin", branch]);
+    };
+    commit("rc/2.4", rc_config);
+    commit("develop", WORKFLOWS);
+    git(&work, &["fetch", "-q"]);
+    git(&work, &["switch", "-q", "develop"]);
+    (dev, work)
+}
+
+fn status_of(work: &Path) -> rudi_git::Status {
+    block_on(detect(work).status(StatusOptions::default())).unwrap()
+}
+
+/// Id and base branch of the workflow that applies, and the id of the next one.
+fn workflow_of(st: &rudi_git::Status) -> (Option<&str>, &str, Option<Option<&str>>) {
+    (st.workflow.id.as_deref(), st.workflow.base_branch.as_str(), st.next_workflow.as_ref().map(|w| w.id.as_deref()))
+}
+
+fn edit_and_save(work: &Path, text: &str) -> rudi_git::SaveReport {
+    std::fs::write(work.join("docs").join("index.md"), text).unwrap();
+    let wf = detect(work);
+    block_on(wf.save(&block_on(wf.save_defaults()))).unwrap()
+}
+
+#[test]
+fn named_workflows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dev, work) = setup_workflows(tmp.path(), WORKFLOWS);
+    let st = status_of(&work);
+    assert_eq!((workflow_of(&st), st.state), ((None, "develop", None), State::UpToDate));
+    assert!(st.warnings.is_empty(), "{:?}", st.warnings);
+    let items = detect(&work).workflows();
+    let ids: Vec<_> = items.iter().map(|w| (w.id.as_deref(), w.label.as_str(), w.selected)).collect();
+    assert_eq!(ids, [(None, "Standard", true), (Some("rc"), "Release 2.4", false)], "hidden ones are not offered");
+    assert!(!work.join(".git").join("rudi").exists(), "nothing is written without a choice");
+
+    // Selecting only changes the setting: what is edited now still belongs to develop.
+    assert!(block_on(detect(&work).select_workflow(Some("typo"))).unwrap_err().to_string().contains("standard, rc"));
+    std::fs::write(work.join("docs").join("index.md"), "# for develop\n").unwrap();
+    block_on(detect(&work).select_workflow(Some("rc"))).unwrap();
+    assert_eq!(std::fs::read_to_string(work.join("docs").join("index.md")).unwrap(), "# for develop\n");
+    assert_eq!(workflow_of(&status_of(&work)), (None, "develop", Some(Some("rc"))));
+    let first = edit_and_save(&work, "# for develop\n");
+    assert!(first.created_branch && first.message.starts_with("docs: "), "{first:?}");
+    let st = status_of(&work);
+    assert_eq!((workflow_of(&st), st.can_review), ((None, "develop", Some(Some("rc"))), true));
+    let forge = FakeForge::default();
+    let publish = || {
+        let wf = detect(&work);
+        block_on(wf.publish(&forge, &block_on(wf.publish_defaults()))).unwrap();
+        forge.drafts.lock().unwrap().last().unwrap().target_branch.clone()
+    };
+    assert_eq!(publish(), "develop");
+
+    // The next "get latest version" switches.
+    assert_eq!(block_on(detect(&work).versions()).branches[0], "rc/2.4");
+    assert_eq!(block_on(detect(&work).get_latest(&GetLatestOptions::default())).unwrap().target, "rc/2.4");
+    let st = status_of(&work);
+    assert_eq!((workflow_of(&st), st.state), ((Some("rc"), "rc/2.4", None), State::UpToDate));
+    let second = edit_and_save(&work, "# for the release\n");
+    assert!(second.created_branch && second.branch != first.branch && second.message.starts_with("fix: "), "{second:?}");
+    assert_eq!(git(&work, &["merge-base", "HEAD", "origin/rc/2.4"]), git(&work, &["rev-parse", "origin/rc/2.4"]));
+    assert_eq!(publish(), "rc/2.4");
+
+    // The branch keeps its workflow when another one is selected, and so does the first branch.
+    block_on(detect(&work).select_workflow(None)).unwrap();
+    assert!(!work.join(".git").join("rudi").join("local.toml").exists(), "nothing left to store");
+    assert_eq!(workflow_of(&status_of(&work)), (Some("rc"), "rc/2.4", Some(None)));
+    assert_eq!(publish(), "rc/2.4");
+    git(&work, &["switch", "-q", &first.branch]);
+    assert_eq!(workflow_of(&status_of(&work)), (None, "develop", None));
+
+    // Switching without changes: the status asks for the latest version.
+    block_on(detect(&work).get_latest(&GetLatestOptions::default())).unwrap();
+    block_on(detect(&work).select_workflow(Some("rc"))).unwrap();
+    let st = status_of(&work);
+    assert_eq!(st.state, State::UpdateAvailable);
+    assert!(st.hint.contains("Release 2.4"), "{}", st.hint);
+
+    // The release is over.
+    git(&dev, &["push", "-q", "origin", "--delete", "rc/2.4"]);
+    let st = block_on(detect(&work).status(StatusOptions { fetch: true, online: false })).unwrap();
+    assert!(st.warnings.iter().any(|w| w.contains("rc/2.4") && w.contains("Release 2.4")), "{:?}", st.warnings);
+}
+
+#[test]
+fn workflow_for_one_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dev, work) = setup_workflows(tmp.path(), WORKFLOWS);
+    let dir = work.to_string_lossy().to_string();
+    let call = |method: &str, p: serde_json::Value| {
+        let mut p = p;
+        p["dir"] = dir.clone().into();
+        block_on(api::call(host(), &Profile::rudi(), method, p))
+    };
+    assert!(call("status", serde_json::json!({ "workflow": "typo" })).error.unwrap().message.contains("typo"));
+    // Changes made on develop cannot go into the release.
+    std::fs::write(work.join("docs").join("index.md"), "# edited\n").unwrap();
+    let refused = call("save", serde_json::json!({ "workflow": "rc" })).error.unwrap();
+    assert!(refused.message.contains("Release 2.4"), "{}", refused.message);
+    assert_eq!(git(&work, &["branch", "--show-current"]), "develop");
+    git(&work, &["checkout", "-q", "."]);
+
+    assert_eq!(call("get_latest", serde_json::json!({ "workflow": "rc" })).result.unwrap()["target"], "rc/2.4");
+    let st = call("status", serde_json::json!({})).result.unwrap();
+    assert_eq!((&st["workflow"]["id"], &st["next_workflow"]["base_branch"]), (&"rc".into(), &"develop".into()), "the selection is unchanged");
+    let info = call("repo_info", serde_json::json!({})).result.unwrap();
+    assert_eq!((&info["workflow"]["label"], &info["workflows"][0]["selected"]), (&"Release 2.4".into(), &true.into()));
+    assert!(call("select_workflow", serde_json::json!({ "id": "rc" })).error.is_none());
+    assert_eq!(call("workflows", serde_json::json!({})).result.unwrap()[1]["selected"], true);
+}
+
+/// The release branch was created before the workflow was added to the configuration.
+#[test]
+fn base_branch_without_the_workflow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dev, work) = setup_workflows(tmp.path(), CONFIG);
+    block_on(detect(&work).select_workflow(Some("rc"))).unwrap();
+    block_on(detect(&work).get_latest(&GetLatestOptions::default())).unwrap();
+    let st = status_of(&work);
+    assert_eq!((workflow_of(&st), st.state), ((Some("rc"), "rc/2.4", None), State::UpToDate));
+    assert!(st.warnings.iter().any(|w| w.contains("\"rc\"")), "{:?}", st.warnings);
+    assert!(detect(&work).workflows().iter().any(|w| w.id.as_deref() == Some("rc") && w.selected));
+    // Never commit to the release branch itself.
+    let saved = edit_and_save(&work, "# for the release\n");
+    assert!(saved.created_branch && saved.branch != "rc/2.4", "{saved:?}");
+    assert_eq!(block_on(detect(&work).publish_defaults()).target, "rc/2.4");
+    block_on(detect(&work).select_workflow(None)).unwrap();
+    assert_eq!(block_on(detect(&work).get_latest(&GetLatestOptions::default())).unwrap().target, "main", "the configuration of this branch");
+}
+
 #[test]
 fn json_api() {
     let tmp = tempfile::tempdir().unwrap();
@@ -415,13 +571,13 @@ fn profile_of_another_program() {
     std::fs::write(work.join("scratch.txt"), "draft\n").unwrap();
     std::fs::write(work.join("README.txt"), "local\n").unwrap();
     git(&work, &["commit", "-q", "-m", "local", "--", "README.txt"]);
-    let wf = block_on(Workflow::detect(host(), &work, &profile)).unwrap();
+    let wf = block_on(WorkingCopy::detect(host(), &work, &profile)).unwrap();
     let fetched = block_on(wf.get_latest(&GetLatestOptions::default())).unwrap();
     assert!(fetched.backup.unwrap().starts_with("susi backup "));
     assert!(fetched.saved_commits.unwrap().starts_with("refs/susi/backup/main-"));
 
-    assert!(block_on(Workflow::detect_configured(host(), &work, &Profile::rudi())).unwrap().is_none(), "the old place is only the program's fallback");
-    let mut wf = block_on(Workflow::detect_configured(host(), &work.join("docs"), &profile)).unwrap().expect("configured");
+    assert!(block_on(WorkingCopy::detect_configured(host(), &work, &Profile::rudi())).unwrap().is_none(), "the old place is only the program's fallback");
+    let mut wf = block_on(WorkingCopy::detect_configured(host(), &work.join("docs"), &profile)).unwrap().expect("configured");
     assert!(wf.config_files().repo.as_ref().is_some_and(|f| f.ends_with(".susi/workflow.toml")));
     assert_eq!(wf.config().value("review.build").and_then(|v| v.as_bool()), Some(true), "settings of the program are kept");
     wf.set_var("project", "Handbuch 2");

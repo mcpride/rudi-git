@@ -184,6 +184,33 @@ function renderHeader() {
     $("repo-name").textContent = app.info.name;
     $("repo-path").textContent = app.info.root;
   }
+  renderWorkflowChoice();
+}
+
+/** The selection box of the workflows; only shown when the repository has named ones. */
+function renderWorkflowChoice() {
+  const items = app.info?.workflows || [];
+  const select = $("workflow");
+  select.hidden = items.length < 2;
+  select.setAttribute("aria-label", t("workflow.label"));
+  select.title = items.find((w) => w.selected)?.description || t("workflow.label");
+  select.replaceChildren(...items.map((w) => h("option", { value: w.id || "", selected: w.selected, title: w.description || null }, w.label)));
+}
+
+async function selectWorkflow() {
+  await call("select_workflow", { dir: app.dir, id: $("workflow").value || null }, "busy.status");
+  await reloadInfo();
+  await refresh(false);
+}
+
+/** Another branch can have another configuration. */
+async function reloadInfo() {
+  const dir = app.dir;
+  const reply = await quietCall("repo_info", { dir });
+  if (reply.error || dir !== app.dir) return;
+  app.info = reply.result;
+  renderHeader();
+  renderFooter();
 }
 
 function closeMenu() {
@@ -299,7 +326,9 @@ function renderRepo() {
   // Files that are not saved do not prevent a review: the user may want to keep them local.
   const canReview = s.can_review;
   const inReview = s.merge_request?.state === "open";
-  const hint = s.state === "modified" && canReview ? (inReview ? "hint.modified_in_review" : "hint.modified_can_review") : `hint.${s.state}`;
+  let hint = `hint.${s.state}`;
+  if (s.state === "modified" && canReview) hint = inReview ? "hint.modified_in_review" : "hint.modified_can_review";
+  if (s.state === "update_available" && s.next_workflow) hint = "hint.switch_workflow";
   const recommended = recommendedStep(s.state);
   const reviewRef = s.merge_request ? `${i.provider === "github" ? "#" : "!"}${s.merge_request.iid}` : null;
 
@@ -324,7 +353,10 @@ function renderRepo() {
       h("button", { type: "button", class: recommended === n ? "primary" : "", disabled: !enabled, onclick }, t(`${key}.title`)),
     );
 
+  if (i.workflows.length > 1) meta.push(h("span", {}, h("span", { class: "muted" }, t("workflow.label") + ": "), s.workflow.label));
+
   const notes = [];
+  if (s.next_workflow) notes.push(h("div", { class: "note" }, t("workflow.next", { next: s.next_workflow.label, current: s.workflow.label })));
   if (s.unpushed > 0) notes.push(h("div", { class: "note" }, t("unpushed", { n: s.unpushed })));
   if (s.other_requests.length)
     notes.push(h("div", { class: "note" }, t("other_requests", { list: s.other_requests.map((m) => m.title).join(", ") })));
@@ -456,7 +488,8 @@ function getLatestDialog() {
   const s = app.status;
   const pending = s.changed.length > 0 || s.unpushed > 0;
   const body = [h("p", {}, t("step1.text"))];
-  const branch = h("select", {}, h("option", { value: s.default_branch }, s.default_branch));
+  const base = (s.next_workflow || s.workflow).base_branch;
+  const branch = h("select", {}, h("option", { value: base }, base));
   const tags = h("datalist", { id: "tags" });
   const version = h("input", { type: "text", list: "tags", autocomplete: "off", spellcheck: "false", placeholder: t("get.version_hint") });
   version.addEventListener("input", () => (branch.disabled = !!version.value.trim()));
@@ -473,11 +506,12 @@ function getLatestDialog() {
   const run = async () => {
     closeDialog();
     const commit = version.value.trim() || null;
-    const other = !commit && branch.value !== s.default_branch ? branch.value : null;
+    const other = !commit && branch.value !== base ? branch.value : null;
     const r = await call("get_latest", { dir: app.dir, branch: other, commit }, "busy.get_latest");
     if (r) {
       toast(t("done.get_latest", { target: r.target }), "ok");
       if (r.backup) toast(t("done.backup", { backup: r.backup }), "info");
+      await reloadInfo();
     }
     await refresh(false);
   };
@@ -717,6 +751,7 @@ function setupLanguage() {
     backend.save("language", select.value);
     applyStaticTexts();
     if (!$("theme").hidden) renderThemeChoice();
+    renderWorkflowChoice();
     renderFooter();
     if (app.status) renderRepo();
     else renderWelcome();
@@ -730,6 +765,7 @@ async function start() {
   setupTheme();
   renderLog();
   $("repo-button").addEventListener("click", toggleMenu);
+  $("workflow").addEventListener("change", selectWorkflow);
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".repo-picker")) closeMenu();
   });

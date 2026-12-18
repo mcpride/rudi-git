@@ -4,12 +4,15 @@
 //! prepares the repository once (optionally with `.config/rudi.toml`); afterwards three
 //! plain-language actions are enough:
 //!
-//! * **Get latest version** ([`Workflow::get_latest`]): sets local changes aside and checks out the
+//! * **Get latest version** ([`WorkingCopy::get_latest`]): sets local changes aside and checks out the
 //!   latest version of the default branch.
-//! * **Save changes** ([`Workflow::save`]): commits the changed files of the content scope to a
+//! * **Save changes** ([`WorkingCopy::save`]): commits the changed files of the content scope to a
 //!   personal branch (created from a pattern when on the default branch) and pushes it.
-//! * **Ask for review** ([`Workflow::publish`]): creates or updates a merge request (GitLab) or
+//! * **Ask for review** ([`WorkingCopy::publish`]): creates or updates a merge request (GitLab) or
 //!   pull request (GitHub) with reviewers.
+//!
+//! The settings of these actions are a *workflow*. Besides the standard one, the configuration can
+//! define named workflows, e.g. for a release phase ([`selection`]).
 //!
 //! The crate does no I/O itself: git, HTTP, files and the clock are reached through the
 //! [`Host`] trait. `rudi-git-native` implements it for desktop programs; a JavaScript host (VS Code
@@ -27,6 +30,7 @@ pub mod i18n;
 pub mod profile;
 pub mod scope;
 pub mod secret;
+pub mod selection;
 pub mod workflow;
 
 pub use config::Config;
@@ -34,9 +38,10 @@ pub use error::{Error, Result};
 pub use forge::{Forge, MergeRequest, MergeRequestDraft, MergeRequestState, Provider, User};
 pub use host::{GitOutput, GitRequest, Host, HttpRequest, HttpResponse, Timestamp};
 pub use profile::Profile;
+pub use selection::{WorkflowInfo, WorkflowItem};
 pub use workflow::{
     ChangeKind, FileChange, GetLatestOptions, GetLatestReport, PublishOptions, PublishReport, SaveOptions, SaveReport, State, Status, StatusOptions, Versions,
-    Workflow,
+    WorkingCopy,
 };
 
 #[cfg(test)]

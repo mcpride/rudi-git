@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{self, Config, Files};
+use crate::config::{self, Config, Files, STANDARD, Settings};
 use crate::forge::github::GitHub;
 use crate::forge::gitlab::GitLab;
 use crate::forge::{self, Forge, ForgeClient, MergeRequest, MergeRequestDraft, MergeRequestQuery, MergeRequestState, Provider, User};
@@ -16,6 +17,7 @@ use crate::i18n::t;
 use crate::profile::Profile;
 use crate::scope::{self, Scope};
 use crate::secret::{self, TokenRef};
+use crate::selection::{self, Choice, Origin, WorkflowInfo, WorkflowItem};
 use crate::{Error, Result, tf};
 
 /// State of the working copy from the user's point of view.
@@ -121,8 +123,13 @@ pub struct Status {
     pub hint: String,
     /// Kind of server (`None`: git only).
     pub provider: Option<Provider>,
+    /// The workflow that applies to the current branch.
+    pub workflow: WorkflowInfo,
+    /// The selected workflow when "get latest version" will switch to it.
+    pub next_workflow: Option<WorkflowInfo>,
     /// `None` when detached.
     pub branch: Option<String>,
+    /// Base branch of the workflow.
     pub default_branch: String,
     /// Changed files of the content: saved by "save changes".
     pub changed: Vec<FileChange>,
@@ -250,6 +257,10 @@ pub struct RepoInfo {
     /// Where the user creates an access token.
     pub token_page: Option<String>,
     pub has_token: bool,
+    /// The workflow that applies to the current branch.
+    pub workflow: WorkflowInfo,
+    /// The workflows to choose from, the standard one first.
+    pub workflows: Vec<WorkflowItem>,
     pub default_branch: String,
     pub user_name: String,
     /// git knows the user's name and e-mail address.
@@ -260,11 +271,26 @@ pub struct RepoInfo {
 }
 
 /// A git working copy with its workflow configuration.
-pub struct Workflow<H> {
+///
+/// Which workflow applies is determined by [`WorkingCopy::detect`]. Detect the working copy again
+/// after "get latest version": the branch and the configuration files can be different ones.
+pub struct WorkingCopy<H> {
     git: Git<H>,
     profile: Profile,
+    settings: Settings,
+    /// Settings of the workflow that applies to the current branch.
     config: Config,
-    files: Files,
+    /// Its id (`None`: standard) and name.
+    id: Option<String>,
+    label: String,
+    /// The workflow "get latest version" uses.
+    selected: Choice,
+    /// Id of the selection, also when this workflow is no longer configured.
+    wanted: Option<String>,
+    /// The workflow was given for this call, not taken from the working copy file.
+    requested: bool,
+    /// Workflows are in use, so the branches have to be remembered.
+    several: bool,
     root: PathBuf,
     /// The root as the program spells it (derived from the folder given to `detect`), when
     /// different from git's spelling (8.3 short names, mapped drives, symbolic links).
@@ -363,10 +389,16 @@ pub async fn trust_repository<H: Host>(host: H, dir: &Path) -> (Result<String>, 
     (result, git.take_log())
 }
 
-impl<H: Host> Workflow<H> {
+impl<H: Host> WorkingCopy<H> {
     /// The working copy containing `dir`, with its configuration (the profile's defaults if
-    /// there is none).
-    pub async fn detect(host: H, dir: &Path, profile: &Profile) -> Result<Workflow<H>> {
+    /// there is none) and the selected workflow.
+    pub async fn detect(host: H, dir: &Path, profile: &Profile) -> Result<WorkingCopy<H>> {
+        Self::detect_with(host, dir, profile, None).await
+    }
+
+    /// Like [`WorkingCopy::detect`], with another workflow than the selected one (its id, or
+    /// `standard`). A branch that belongs to a workflow keeps it.
+    pub async fn detect_with(host: H, dir: &Path, profile: &Profile, workflow: Option<&str>) -> Result<WorkingCopy<H>> {
         let probe = Git::new(host, dir);
         let root = PathBuf::from(toplevel(&probe).await?);
         let git_dir = PathBuf::from(probe.query(&["rev-parse", "--absolute-git-dir"]).await?);
@@ -375,27 +407,180 @@ impl<H: Host> Workflow<H> {
         let host = probe.into_host();
         let user = host.config_dir().map(|d| d.join(&profile.user_file));
         let repo: Vec<PathBuf> = profile.repo_files().iter().map(|f| root.join(f)).collect();
-        let (config, files) = config::load(&host, profile, user.as_deref(), &repo, &git_dir.join(profile.local_file_path())).await?;
-        let scope = Scope::new(&profile.repo_files(), &config.content.paths, &config.content.exclude);
-        Ok(Workflow {
+        let settings = config::load(&host, profile, user.as_deref(), &repo, &git_dir.join(profile.local_file_path())).await?;
+        let standard = Choice::standard(&settings.standard);
+        let mut wc = WorkingCopy {
             git: Git::new(host, &root),
             profile: profile.clone(),
-            config,
-            files,
+            settings,
+            config: standard.config.clone(),
+            id: None,
+            label: standard.label.clone(),
+            selected: standard,
+            wanted: None,
+            requested: false,
+            several: false,
             root,
             given_root,
             git_dir,
-            scope,
+            scope: Scope::default(),
             vars: Vec::new(),
             default_branch: Mutex::new(None),
+        };
+        wc.choose_workflow(workflow.map(str::trim).filter(|w| !w.is_empty())).await?;
+        wc.scope = Scope::new(&profile.repo_files(), &wc.config.content.paths, &wc.config.content.exclude);
+        Ok(wc)
+    }
+
+    /// Determines the selected workflow and the one that applies to the current branch.
+    async fn choose_workflow(&mut self, requested: Option<&str>) -> Result<()> {
+        if let Some(id) = requested {
+            self.check_workflow_id(id)?;
+        }
+        self.requested = requested.is_some();
+        self.wanted = requested.map(str::to_string).or_else(|| self.settings.selected.clone()).filter(|id| id != STANDARD);
+        let mut origins: BTreeMap<String, Origin> = self.read_cache(&self.profile.branch_cache()).await.1;
+        self.several = !self.settings.named.is_empty() || self.wanted.is_some() || !origins.is_empty();
+        if !self.several {
+            return Ok(());
+        }
+        let choices = selection::choices(&self.settings, &self.default_branch().await);
+        let branch = self.git.current_branch().await;
+        let origin = branch.as_ref().and_then(|b| origins.remove(b));
+        let Some(selected) = selection::selected(&choices, self.wanted.as_deref(), origin.as_ref()) else { return Ok(()) };
+        let active = selection::active(&choices, &selected, branch.as_deref(), origin.as_ref(), self.requested);
+        self.default_branch = Mutex::new(None);
+        self.selected = selected;
+        self.config = active.config;
+        self.id = active.id;
+        self.label = active.label;
+        Ok(())
+    }
+
+    fn check_workflow_id(&self, id: &str) -> Result<()> {
+        if id == STANDARD || self.settings.named.iter().any(|n| n.id == id) {
+            return Ok(());
+        }
+        let known: Vec<&str> = std::iter::once(STANDARD).chain(self.settings.named.iter().filter(|n| !n.hidden).map(|n| n.id.as_str())).collect();
+        Err(Error::Workflow(tf!("Unknown workflow \"{workflow}\" (known: {known})", workflow = id, known = known.join(", "))))
+    }
+
+    /// A workflow given for this call must be the one that is used: the changes of a branch
+    /// cannot move to another workflow.
+    fn check_requested(&self) -> Result<()> {
+        match self.next_workflow() {
+            Some(next) if self.requested => Err(Error::Workflow(tf!(
+                "The current branch belongs to the workflow \"{current}\". Get the latest version of \"{next}\" first.",
+                current = self.label,
+                next = next.label
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// The workflow that applies to the current branch.
+    pub async fn workflow(&self) -> WorkflowInfo {
+        WorkflowInfo { id: self.id.clone(), label: self.label.clone(), base_branch: self.default_branch().await }
+    }
+
+    /// The selected workflow if it is not the one that applies: "get latest version" switches to it.
+    pub fn next_workflow(&self) -> Option<WorkflowInfo> {
+        let s = &self.selected;
+        (s.id != self.id || s.base() != self.config.git.default_branch.trim()).then(|| WorkflowInfo {
+            id: s.id.clone(),
+            label: s.label.clone(),
+            base_branch: s.base().to_string(),
         })
+    }
+
+    /// The workflows to choose from, the standard one first.
+    pub fn workflows(&self) -> Vec<WorkflowItem> {
+        let item = |id: Option<&str>, label: &str, description: &str| WorkflowItem {
+            id: id.map(str::to_string),
+            label: label.to_string(),
+            description: description.to_string(),
+            selected: id == self.wanted.as_deref(),
+        };
+        let mut items = vec![item(None, &Choice::standard(&self.settings.standard).label, "")];
+        items.extend(
+            self.settings.named.iter().map(|n| (n, item(Some(&n.id), &n.label, &n.description))).filter(|(n, i)| !n.hidden || i.selected).map(|(_, i)| i),
+        );
+        if let Some(id) = &self.wanted
+            && !items.iter().any(|i| i.selected)
+        {
+            items.push(item(Some(id), id, ""));
+        }
+        items
+    }
+
+    /// Selects a workflow for this working copy (`None`: the standard one). Only the setting
+    /// changes; "get latest version" then checks out its base branch.
+    pub async fn select_workflow(&self, id: Option<&str>) -> Result<()> {
+        let id = id.map(str::trim).filter(|id| !id.is_empty() && *id != STANDARD);
+        if let Some(id) = id {
+            self.check_workflow_id(id)?;
+        }
+        let path = self.git_dir.join(self.profile.local_file_path());
+        let old = self.host().read_file(&path).await?.unwrap_or_default();
+        let text = config::with_selection(&String::from_utf8_lossy(&old), id)?;
+        if text.trim().is_empty() {
+            return self.host().remove_file(&path).await;
+        }
+        self.host().write_file(&path, text.as_bytes()).await
+    }
+
+    /// Workflows that are selected or belong to the current branch, but are no longer configured.
+    fn missing_workflows(&self) -> Vec<&str> {
+        let mut ids: Vec<&str> = [self.wanted.as_deref(), self.id.as_deref()].into_iter().flatten().collect();
+        ids.dedup();
+        ids.retain(|id| !self.settings.named.iter().any(|n| n.id == *id));
+        ids
+    }
+
+    /// Problems with the workflows for the status.
+    async fn workflow_warnings(&self) -> Vec<String> {
+        let mut warnings: Vec<String> = self
+            .missing_workflows()
+            .into_iter()
+            .map(|id| {
+                tf!("The workflow \"{workflow}\" is not in the configuration of this version. The settings of the standard workflow apply.", workflow = id)
+            })
+            .collect();
+        let configured = |id: &Option<String>| id.is_some() || !self.settings.standard.git.default_branch.trim().is_empty();
+        let mut bases: Vec<(&str, &str)> = Vec::new();
+        if configured(&self.id) {
+            bases.push((&self.label, self.config.git.default_branch.trim()));
+        }
+        if configured(&self.selected.id) {
+            bases.push((&self.selected.label, self.selected.base()));
+        }
+        bases.dedup_by_key(|(_, base)| *base);
+        let branches = self.remote_branches().await;
+        for (label, base) in bases {
+            // Without any branch the server was never asked.
+            if !branches.is_empty() && !branches.iter().any(|b| b == base) {
+                warnings.push(tf!(
+                    "The branch \"{branch}\" of the workflow \"{workflow}\" does not exist on the server (any more). Choose another workflow or ask a developer.",
+                    branch = base,
+                    workflow = label
+                ));
+            }
+        }
+        warnings
+    }
+
+    /// Remembers that the current workflow is the one of `branch`.
+    async fn remember_workflow(&self, branch: &str, id: &Option<String>, base: String) {
+        if self.several {
+            self.remember(&self.profile.branch_cache(), branch, Some(&Origin { workflow: id.clone(), base })).await;
+        }
     }
 
     /// The working copy containing `dir` if it has a workflow configuration (repository or
     /// working copy), `None` otherwise: for programs that offer the workflow only where a
     /// developer prepared it. Without a configuration it neither runs git nor fails when git is
     /// missing.
-    pub async fn detect_configured(host: H, dir: &Path, profile: &Profile) -> Result<Option<Workflow<H>>> {
+    pub async fn detect_configured(host: H, dir: &Path, profile: &Profile) -> Result<Option<WorkingCopy<H>>> {
         let mut root = None;
         for candidate in dir.ancestors() {
             if host.exists(&candidate.join(".git")).await? {
@@ -416,7 +601,7 @@ impl<H: Host> Workflow<H> {
         if !configured {
             return Ok(None);
         }
-        let workflow = Workflow::detect(host, dir, profile).await?;
+        let workflow = WorkingCopy::detect(host, dir, profile).await?;
         Ok(workflow.configured().then_some(workflow))
     }
 
@@ -425,7 +610,7 @@ impl<H: Host> Workflow<H> {
     }
 
     /// Restricts the content to the given files (working copy paths with `/`, see
-    /// [`Workflow::content_path`]) plus the files matching `content.paths`; e.g. the documents of
+    /// [`WorkingCopy::content_path`]) plus the files matching `content.paths`; e.g. the documents of
     /// a project a program has open. Files outside are "other changes": never saved, but set
     /// aside by "get latest version".
     pub fn set_content_files(&mut self, files: impl IntoIterator<Item = String>) {
@@ -457,12 +642,12 @@ impl<H: Host> Workflow<H> {
     }
 
     pub fn config_files(&self) -> &Files {
-        &self.files
+        &self.settings.files
     }
 
     /// A repository or working copy configuration exists.
     pub fn configured(&self) -> bool {
-        self.files.repo.is_some() || self.files.local.is_some()
+        self.settings.files.repo.is_some() || self.settings.files.local.is_some()
     }
 
     pub fn root(&self) -> &Path {
@@ -481,7 +666,7 @@ impl<H: Host> Workflow<H> {
     /// Writes the configuration template of the profile (`.config/rudi.toml`).
     pub async fn init_config(&self) -> Result<PathBuf> {
         let path = self.root.join(&self.profile.config_file);
-        if let Some(existing) = &self.files.repo {
+        if let Some(existing) = &self.settings.files.repo {
             return Err(Error::Workflow(tf!("{file} already exists", file = existing.display())));
         }
         self.host().write_file(&path, self.profile.template.as_bytes()).await?;
@@ -496,12 +681,19 @@ impl<H: Host> Workflow<H> {
         format!("refs/remotes/{}/{branch}", self.remote())
     }
 
-    /// Default branch: configured, else the remote's HEAD, else `main`/`master`.
+    /// Base branch of the selected workflow.
+    async fn selected_base(&self) -> String {
+        let base = self.selected.base();
+        if base.is_empty() { self.default_branch().await } else { base.to_string() }
+    }
+
+    /// Default branch, the base branch of the workflow: configured, else the remote's HEAD, else `main`/`master`.
     pub async fn default_branch(&self) -> String {
         if let Some(known) = self.default_branch.lock().ok().and_then(|g| g.clone()) {
             return known;
         }
-        let found = self.find_default_branch().await;
+        let configured = self.config.git.default_branch.trim();
+        let found = if configured.is_empty() { self.find_default_branch().await } else { configured.to_string() };
         if let Ok(mut g) = self.default_branch.lock() {
             *g = Some(found.clone());
         }
@@ -509,10 +701,6 @@ impl<H: Host> Workflow<H> {
     }
 
     async fn find_default_branch(&self) -> String {
-        let configured = self.config.git.default_branch.trim();
-        if !configured.is_empty() {
-            return configured.to_string();
-        }
         let remote = self.remote();
         if let Some(b) = self.git.try_query(&["symbolic-ref", "--short", &format!("refs/remotes/{remote}/HEAD")]).await
             && let Some(b) = b.strip_prefix(&format!("{remote}/"))
@@ -661,6 +849,7 @@ impl<H: Host> Workflow<H> {
         if let Some(c) = snap.changes.iter().find(|c| c.code == "??" && self.scope.is_config(&c.path)) {
             warnings.push(tf!("The workflow configuration {file} is not committed. A developer should commit it to the default branch.", file = c.path));
         }
+        warnings.extend(self.workflow_warnings().await);
         let default_branch = self.default_branch().await;
         let (changed, other_changes) = self.split_changes(&snap.changes);
         let on_default = snap.branch.as_deref() == Some(default_branch.as_str());
@@ -677,6 +866,8 @@ impl<H: Host> Workflow<H> {
             label: String::new(),
             hint: String::new(),
             provider: self.provider().await,
+            workflow: self.workflow().await,
+            next_workflow: self.next_workflow(),
             branch: snap.branch,
             default_branch,
             changed,
@@ -704,6 +895,9 @@ impl<H: Host> Workflow<H> {
                 t("Your saved changes are in review. Other changes are not yet saved on the server: save them if they belong to it.")
             }
             State::Modified if st.can_review => t("Some changes are not yet saved on the server: save them, or ask for a review of the changes already saved."),
+            State::UpdateAvailable if let Some(next) = &st.next_workflow => {
+                tf!("You selected the workflow \"{workflow}\": get the latest version to start with it.", workflow = next.label)
+            }
             state => state.hint(st.provider),
         };
         Ok(st)
@@ -739,23 +933,29 @@ impl<H: Host> Workflow<H> {
         }
     }
 
-    async fn merge_request_cache(&self) -> (PathBuf, BTreeMap<String, MergeRequest>) {
-        let path = self.git_dir.join(self.profile.merge_request_cache());
+    /// A cache in the git directory: values by local branch.
+    async fn read_cache<T: DeserializeOwned>(&self, file: &str) -> (PathBuf, BTreeMap<String, T>) {
+        let path = self.git_dir.join(file);
         let map = self.host().read_file(&path).await.ok().flatten().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         (path, map)
     }
 
     /// Last merge request seen on the server for `branch`, so the state is known offline too.
     async fn cached_merge_request(&self, branch: &str) -> Option<MergeRequest> {
-        self.merge_request_cache().await.1.remove(branch)
+        self.read_cache(&self.profile.merge_request_cache()).await.1.remove(branch)
     }
 
     /// Remembers (`None`: forgets) the merge request of `branch`. Best effort: a failure only
     /// affects the offline display.
     async fn remember_merge_request(&self, branch: &str, mr: Option<&MergeRequest>) {
-        let (path, mut map) = self.merge_request_cache().await;
-        let changed = match mr {
-            Some(mr) => map.insert(branch.to_string(), mr.clone()).as_ref() != Some(mr),
+        self.remember(&self.profile.merge_request_cache(), branch, mr).await;
+    }
+
+    /// Writes a value of a cache (`None`: forgets it), without those of deleted branches.
+    async fn remember<T: Clone + PartialEq + Serialize + DeserializeOwned>(&self, file: &str, branch: &str, value: Option<&T>) {
+        let (path, mut map) = self.read_cache::<T>(file).await;
+        let changed = match value {
+            Some(v) => map.insert(branch.to_string(), v.clone()).as_ref() != Some(v),
             None => map.remove(branch).is_some(),
         };
         if !changed {
@@ -779,7 +979,7 @@ impl<H: Host> Workflow<H> {
 
     /// Branches and tags for "get latest version".
     pub async fn versions(&self) -> Versions {
-        let default_branch = self.default_branch().await;
+        let default_branch = self.selected_base().await;
         let mut branches = self.remote_branches().await;
         branches.retain(|b| *b != default_branch);
         branches.insert(0, default_branch.clone());
@@ -788,13 +988,13 @@ impl<H: Host> Workflow<H> {
     }
 
     /// Whether `name` is a commit, tag or branch; a tag git has not fetched yet is fetched.
-    async fn version_exists(&self, name: &str) -> bool {
+    async fn version_exists(&self, remote: &str, name: &str) -> bool {
         let commit = format!("{name}^{{commit}}");
         if self.git.ref_exists(&commit).await {
             return true;
         }
         let tag = format!("refs/tags/{name}");
-        self.git.query_net(&["fetch", self.remote(), &format!("{tag}:{tag}")]).await.is_ok() && self.git.ref_exists(&commit).await
+        self.git.query_net(&["fetch", remote, &format!("{tag}:{tag}")]).await.is_ok() && self.git.ref_exists(&commit).await
     }
 
     /// People who recently changed the files of the current branch (or the repository), most
@@ -814,21 +1014,23 @@ impl<H: Host> Workflow<H> {
     }
 
     /// "Get latest version": sets local changes aside and checks out the latest version of the
-    /// default branch (or the given branch/commit).
+    /// selected workflow's base branch (or the given branch/commit).
     pub async fn get_latest(&self, opts: &GetLatestOptions) -> Result<GetLatestReport> {
-        let remote = self.remote().to_string();
+        let remote = self.selected.config.git.remote.trim().to_string();
+        let on_server = |branch: &str| format!("refs/remotes/{remote}/{branch}");
+        let base = self.selected_base().await;
         self.git.run_net(&["fetch", "--prune", &remote]).await?;
         let commit = opts.commit.as_deref().map(str::trim).filter(|c| !c.is_empty());
         let branch = match opts.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
             Some(b) => b.to_string(),
-            None => self.default_branch().await,
+            None => base.clone(),
         };
-        if commit.is_none() && !self.git.ref_exists(&self.remote_ref(&branch)).await {
+        if commit.is_none() && !self.git.ref_exists(&on_server(&branch)).await {
             return Err(Error::Workflow(tf!("The branch \"{branch}\" does not exist on the server", branch = branch)));
         }
         // Before anything is set aside.
         if let Some(c) = commit
-            && !self.version_exists(c).await
+            && !self.version_exists(&remote, c).await
         {
             return Err(Error::Workflow(tf!("The version \"{version}\" does not exist on the server", version = c)));
         }
@@ -856,7 +1058,7 @@ impl<H: Host> Workflow<H> {
         let mut saved_commits = None;
         if commit.is_none()
             && self.git.ref_exists(&format!("refs/heads/{branch}")).await
-            && self.git.count(&format!("{}..refs/heads/{branch}", self.remote_ref(&branch))).await > 0
+            && self.git.count(&format!("{}..refs/heads/{branch}", on_server(&branch))).await > 0
         {
             let r = format!("{}/{branch}-{ts}", self.profile.backup_refs.trim_end_matches('/'));
             self.git.run(&["update-ref", &r, &format!("refs/heads/{branch}")]).await?;
@@ -878,6 +1080,10 @@ impl<H: Host> Workflow<H> {
                 // Not part of the checked-out version: keep the workflow configuration.
                 self.host().write_file(&path, &bytes).await.map_err(|e| io_error(&path, e))?;
             }
+        }
+        if commit.is_none() && target == base {
+            // The configuration on this branch does not have to know the workflow.
+            self.remember_workflow(&target, &self.selected.id, base).await;
         }
         let commit = self.git.query(&["rev-parse", "--short", "HEAD"]).await?;
         Ok(GetLatestReport { target, commit, backup, saved_commits })
@@ -908,6 +1114,7 @@ impl<H: Host> Workflow<H> {
     /// "Save changes": commits the changed content files (on a new personal branch when on the
     /// default branch) and pushes them.
     pub async fn save(&self, opts: &SaveOptions) -> Result<SaveReport> {
+        self.check_requested()?;
         let snap = self.git.snapshot().await?;
         let current = snap.branch.clone();
         let default_branch = self.default_branch().await;
@@ -965,6 +1172,7 @@ impl<H: Host> Workflow<H> {
             report.branch = name;
             report.created_branch = true;
         }
+        self.remember_workflow(&report.branch, &self.id, default_branch).await;
         if !changed.is_empty() {
             let spec = changed.join("\0");
             self.git.run_input(&["--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], &spec).await?;
@@ -1070,6 +1278,7 @@ impl<H: Host> Workflow<H> {
 
     /// "Ask for review": creates or updates the merge request of the current branch.
     pub async fn publish<F: Forge>(&self, forge: &F, opts: &PublishOptions) -> Result<PublishReport> {
+        self.check_requested()?;
         let default_branch = self.default_branch().await;
         let snap = self.git.snapshot().await?;
         let Some(branch) = snap.branch.clone().filter(|b| *b != default_branch) else {
@@ -1131,12 +1340,14 @@ impl<H: Host> Workflow<H> {
             root: self.root.clone(),
             name: self.repo_name(),
             configured: self.configured(),
-            config_files: self.files.clone(),
+            config_files: self.settings.files.clone(),
             provider,
             token_page: provider.zip(location.as_ref()).map(|(p, (url, _))| p.token_page(url)),
             server_url: location.as_ref().map(|(u, _)| u.clone()),
             project: location.map(|(_, p)| p),
             has_token,
+            workflow: self.workflow().await,
+            workflows: self.workflows(),
             default_branch: self.default_branch().await,
             user_name: self.user_name().await,
             has_identity,
@@ -1153,7 +1364,7 @@ fn state_of(st: &Status) -> State {
     }
     let Some(branch) = st.branch.as_deref() else { return State::Detached };
     if branch == st.default_branch {
-        return if st.behind > 0 { State::UpdateAvailable } else { State::UpToDate };
+        return if st.behind > 0 || st.next_workflow.is_some() { State::UpdateAvailable } else { State::UpToDate };
     }
     // A deleted server branch beats a remembered open merge request (merged in the meantime).
     if st.upstream_gone {
@@ -1204,7 +1415,7 @@ mod tests {
         use crate::testing::FakeHost;
         let mut susi = Profile::rudi();
         susi.fallback_config_files = vec![".susi/workflow.toml".into()];
-        let detect = |host: FakeHost, p: &Profile| pollster::block_on(Workflow::detect_configured(host, Path::new("/w/docs"), p));
+        let detect = |host: FakeHost, p: &Profile| pollster::block_on(WorkingCopy::detect_configured(host, Path::new("/w/docs"), p));
         // No working copy, or one without configuration: no git needed (the fake host has none).
         assert!(matches!(detect(FakeHost::default(), &susi), Ok(None)));
         let host = FakeHost::default();

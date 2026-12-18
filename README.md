@@ -46,6 +46,17 @@ paths = ["docs", "*.md", "/i18n/*.json"]   # files Rudi saves; everything else s
 exclude = ["docs/drafts"]
 ```
 
+**Named workflows** override some of these settings, e.g. for a release phase. The user chooses one
+in the app or with `rudi-cli workflow rc`; changes start from its base branch and go back to it:
+
+```toml
+[workflows.rc]
+label = "Release 2.4 – fixes only"
+git.default_branch = "rc/2.4"
+```
+
+See [docs/concept-named-workflows.md](docs/concept-named-workflows.md) for the details.
+
 Personal overrides go into `.git/rudi/local.toml`, user defaults into
 `%APPDATA%\rudi\config.toml` (Linux: `~/.config/rudi/`, macOS: `~/Library/Application Support/rudi/`).
 
