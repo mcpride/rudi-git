@@ -453,6 +453,50 @@ fn base_branch_without_the_workflow() {
     assert_eq!(block_on(detect(&work).get_latest(&GetLatestOptions::default())).unwrap().target, "main", "the configuration of this branch");
 }
 
+/// The network closes SSH connections: HTTPS is offered and used once it works.
+#[test]
+fn https_instead_of_ssh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dev, work) = setup(tmp.path());
+    let ssh = "git@gitlab.example.com:group/app.git";
+    let https = "https://gitlab.example.com/group/app.git";
+    git(&work, &["remote", "set-url", "origin", ssh]);
+    git(&work, &["config", "core.sshCommand", "sh -c 'echo kex_exchange_identification: Connection closed by remote host >&2; exit 255'"]);
+    // Stands for the server by HTTPS; first one that does not answer.
+    let https_server = |path: &Path| {
+        for old in git(&work, &["config", "--local", "--list", "--name-only"]).lines().filter(|l| l.ends_with(".insteadof")) {
+            git(&work, &["config", "--unset-all", old]);
+        }
+        git(&work, &["config", &format!("url.{}.insteadOf", path.to_str().unwrap().replace('\\', "/")), https]);
+    };
+    let address = || git(&work, &["config", "remote.origin.url"]);
+    https_server(&tmp.path().join("nothing"));
+
+    let online = || block_on(detect(&work).status(StatusOptions { fetch: true, online: false })).unwrap();
+    let st = online();
+    assert_eq!(st.https_url.as_deref(), Some(https));
+    assert!(st.warnings.iter().any(|w| w.contains("kex_exchange")), "{:?}", st.warnings);
+    assert_eq!(status_of(&work).https_url, None, "only known after asking the server");
+    let e = block_on(detect(&work).get_latest(&GetLatestOptions::default())).unwrap_err();
+    assert_eq!((e.kind(), e.https_url()), ("ssh", Some(https)));
+    assert!(block_on(detect(&work).use_https()).unwrap_err().to_string().contains("nothing was changed"));
+    assert_eq!(address(), ssh);
+
+    https_server(&tmp.path().join("server.git"));
+    std::fs::write(work.join("docs").join("index.md"), "# Edited\n").unwrap();
+    let wf = detect(&work);
+    let opts = block_on(wf.save_defaults());
+    assert_eq!(block_on(wf.save(&opts)).unwrap_err().kind(), "ssh", "committed, but not pushed");
+    let wf = detect(&work);
+    assert_eq!(block_on(wf.use_https()).unwrap(), https);
+    assert_eq!(address(), https);
+    assert!(wf.take_log().iter().any(|l| l.starts_with("git remote set-url")));
+    assert!(block_on(detect(&work).save(&opts)).unwrap().pushed, "the commit is sent now");
+    let st = online();
+    assert_eq!((st.https_url, st.unpushed, st.state), (None, 0, State::Saved));
+    assert!(block_on(detect(&work).use_https()).is_err(), "nothing left to change");
+}
+
 #[test]
 fn json_api() {
     let tmp = tempfile::tempdir().unwrap();

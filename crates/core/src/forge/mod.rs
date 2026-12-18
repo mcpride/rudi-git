@@ -236,8 +236,38 @@ pub fn parse_remote(url: &str) -> Option<(String, String)> {
         let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
         (format!("https://{host}"), path)
     };
+    // SSH on port 443 has its own host names.
+    let base = match base.as_str() {
+        "https://ssh.github.com" => "https://github.com".to_string(),
+        "https://altssh.gitlab.com" => "https://gitlab.com".to_string(),
+        _ => base,
+    };
     let path = path.trim_matches('/').trim_end_matches(".git").trim_matches('/');
     (!path.is_empty()).then(|| (base, path.to_string()))
+}
+
+/// Whether a git remote URL uses SSH (`ssh://…` or `git@host:path`).
+pub fn is_ssh(url: &str) -> bool {
+    let url = url.trim();
+    match url.split_once("://") {
+        Some((scheme, _)) => scheme.eq_ignore_ascii_case("ssh"),
+        None => parse_remote(url).is_some(),
+    }
+}
+
+/// Whether an error message of git says that the SSH connection failed. Without a network (the
+/// host name is unknown) another protocol does not help either.
+pub fn is_ssh_failure(message: &str) -> bool {
+    const FAILURES: [&str; 6] = [
+        "kex_exchange_identification",
+        "ssh_exchange_identification",
+        "ssh: ",
+        "permission denied (",
+        "host key verification failed",
+        "could not read from remote repository",
+    ];
+    let message = message.to_lowercase();
+    FAILURES.iter().any(|f| message.contains(f)) && !message.contains("could not resolve host")
 }
 
 #[cfg(test)]
@@ -256,6 +286,21 @@ mod tests {
         assert_eq!(parse_remote("/srv/git/app.git"), None);
         assert_eq!(parse_remote("file:///srv/git/app.git"), None);
         assert_eq!(parse_remote("git@github.com:octo/app.git"), Some(("https://github.com".into(), "octo/app".into())));
+        assert_eq!(parse_remote("ssh://git@ssh.github.com:443/octo/app.git"), Some(("https://github.com".into(), "octo/app".into())));
+    }
+
+    #[test]
+    fn recognizes_ssh() {
+        assert!(is_ssh("git@gitlab.example.com:group/app.git") && is_ssh("ssh://git@gitlab.example.com:2222/group/app.git"));
+        assert!(!is_ssh("https://gitlab.example.com/group/app.git") && !is_ssh("C:/repos/app.git") && !is_ssh("/srv/git/app.git"));
+        let closed = "kex_exchange_identification: Connection closed by remote host\nConnection closed by 100.64.1.12 port 22\nfatal: Could not read from remote repository.";
+        assert!(is_ssh_failure(closed));
+        assert!(is_ssh_failure("git@github.com: Permission denied (publickey).\nfatal: Konnte nicht vom Remote-Repository lesen."));
+        assert!(is_ssh_failure("ssh: connect to host gitlab.example.com port 22: Connection timed out"));
+        assert!(!is_ssh_failure(
+            "ssh: Could not resolve hostname gitlab.example.com: Name or service not known\nfatal: Could not read from remote repository."
+        ));
+        assert!(!is_ssh_failure("! [rejected] main -> main (non-fast-forward)"));
     }
 
     #[test]

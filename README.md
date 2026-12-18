@@ -60,6 +60,10 @@ See [docs/concept-named-workflows.md](docs/concept-named-workflows.md) for the d
 Personal overrides go into `.git/rudi/local.toml`, user defaults into
 `%APPDATA%\rudi\config.toml` (Linux: `~/.config/rudi/`, macOS: `~/Library/Application Support/rudi/`).
 
+**No SSH connection?** If the remote uses SSH and the server cannot be reached that way (blocked
+port, missing key), the app offers to switch this repository to HTTPS; on the command line:
+`rudi-cli use-https`. The address is changed only if the server answers by HTTPS.
+
 **Access tokens** never appear in configuration files. `rudi-cli login` (or *Sign in…* in the app)
 stores the token with git's credential helper – on Windows in the Windows Credential Manager.
 Alternatively set `RUDI_FORGE_TOKEN`. Tokens need the scope `api` (GitLab) or the repository

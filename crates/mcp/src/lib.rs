@@ -141,6 +141,9 @@ impl RudiServer {
             (_, Some(ErrorInfo { kind, folder: Some(folder), .. })) => Err(format!(
                 "git does not trust the folder {folder}, it belongs to another user [{kind}]. Do not change this yourself: ask the user to open the folder in the Rudi app or to run `rudi-cli trust` there, if they trust it."
             )),
+            (_, Some(ErrorInfo { message, https_url: Some(url), .. })) => Err(format!(
+                "{message}\n\nThe SSH connection failed. Do not change the address yourself: ask the user whether to use {url} instead; they can switch in the Rudi app or with `rudi-cli use-https`."
+            )),
             (_, Some(e)) if log.is_empty() => Err(format!("{} [{}]", e.message, e.kind)),
             (_, Some(e)) => Err(format!("{} [{}]\n\ngit commands run:\n{log}", e.message, e.kind)),
             (result, None) => serde_json::to_string_pretty(&json!({ "result": result, "git_commands": reply.log })).map_err(|e| e.to_string()),

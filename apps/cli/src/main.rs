@@ -132,6 +132,8 @@ enum Command {
     /// Only do this when you know where the folder comes from: hooks and settings of a trusted
     /// repository can start programs on your computer.
     Trust,
+    /// Contact the server by HTTPS instead of SSH from now on (git remote set-url), if that works.
+    UseHttps,
     /// Sign in to the server: store an access token (read from stdin, or asked for).
     Login,
     /// Remove the stored access token.
@@ -189,11 +191,16 @@ impl Cli {
     }
 }
 
+fn https_hint(url: &str) -> String {
+    format!("The SSH connection failed. To use {url} instead: rudi-cli use-https")
+}
+
 /// The message of an error, with the command that helps.
 fn message(e: rudi_git::Error) -> String {
-    match e.untrusted_folder() {
-        Some(_) => format!("{e}\nor with: rudi-cli trust"),
-        None => e.to_string(),
+    match (e.untrusted_folder(), e.https_url()) {
+        (Some(_), _) => format!("{e}\nor with: rudi-cli trust"),
+        (_, Some(url)) => format!("{e}\n{}", https_hint(url)),
+        _ => e.to_string(),
     }
 }
 
@@ -278,6 +285,7 @@ fn run(cli: &Cli) -> Result<(), String> {
             cli.finish(block_on(api::clone(host(), &PROFILE, p)), |path| println!("Repository cloned: {}", path.display()))
         }
         Command::Trust => cli.finish(block_on(api::trust(host(), &PROFILE, cli.at(&dir))), |folder| println!("git trusts the working copy {folder}")),
+        Command::UseHttps => cli.finish(block_on(api::use_https(host(), &PROFILE, cli.at(&dir))), |url| println!("New address of the server: {url}")),
         Command::Login => login(cli, dir),
         Command::Logout => cli.finish(block_on(api::logout(host(), &PROFILE, cli.at(&dir))), |()| println!("The stored access token was removed.")),
         Command::Config => config(cli, dir),
@@ -350,6 +358,9 @@ fn print_status(s: &Status) {
     }
     for w in &s.warnings {
         eprintln!("Warning: {w}");
+    }
+    if let Some(url) = &s.https_url {
+        eprintln!("{}", https_hint(url));
     }
 }
 

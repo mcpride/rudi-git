@@ -60,7 +60,7 @@ which keeps the trait implementable for `wasm-bindgen` types.
 [api.rs](../crates/core/src/api.rs) maps method names and JSON parameters to the workflow:
 `repo_info`, `status`, `workflows`, `select_workflow`, `versions`, `get_latest`, `save_defaults`,
 `save`, `publish_defaults`, `reviewers`, `publish`, `login`, `logout`, `init`, `config`, `clone`,
-`trust`. Every answer is a `Reply`:
+`trust`, `use_https`. Every answer is a `Reply`:
 
 ```json
 { "result": { "state": "modified", "changed": [ { "path": "docs/faq.md", "kind": "modified" } ], "…": "…" },
@@ -69,12 +69,17 @@ which keeps the trait implementable for `wasm-bindgen` types.
 ```
 
 `log` holds the git commands that changed something (never credentials), shown in the app's
-*Protocol* panel. `error.kind` is stable (`git`, `git_not_found`, `not_a_repository`, `untrusted`, `config`,
+*Protocol* panel. `error.kind` is stable (`git`, `git_not_found`, `not_a_repository`, `untrusted`, `ssh`, `config`,
 `forge`, `workflow`, `io`, `invalid_request`), messages are English.
 
 `untrusted` means that the working copy belongs to another user, so git refuses to work with it;
 `error.folder` is the folder. After asking the user, a front end calls `trust`, which adds exactly
 this folder to `safe.directory` of the user's git configuration, and repeats the request.
+
+`ssh` means that a command failed to connect by SSH; `error.https_url` (after an online `status`:
+`https_url`) is the address with HTTPS. After asking the user, a front end calls `use_https`. It
+changes the remote only when the server answers by HTTPS. When the host name is unknown (no
+network), HTTPS is not offered.
 
 The API is stateless: every call finds the working copy from `dir` again. That costs a few git
 calls but keeps front ends simple and never shows stale configuration.
@@ -88,7 +93,7 @@ calls but keeps front ends simple and never shows stale configuration.
   the `Reply`, `rudi-cli call <method> <json>` calls any method.
 - **MCP** (`crates/mcp`): tools that forward to the API. There is deliberately no login tool:
   tokens must not pass through an agent. There is no tool for `trust` either: whether a folder of
-  another user is safe is the user's decision.
+  another user is safe is the user's decision. The same applies to `use_https`.
 - **User interface** (`ui/`): ES modules without a build step. `ui/js/backend.js` is the only
   place that knows the environment (Tauri, VS Code webview); `app.js` only calls
   `backend.call(method, params)`. Texts are in `i18n.js` (English, German). Text from the

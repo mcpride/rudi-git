@@ -24,6 +24,7 @@
 //! | `config` | [`DirParams`] | [`ConfigInfo`] |
 //! | `clone` | [`CloneParams`] | path of the new working copy |
 //! | `trust` | [`DirParams`] | path of the working copy; only after the user agreed (error `untrusted`) |
+//! | `use_https` | [`DirParams`] | new address; only after the user agreed (error `ssh`, `https_url` of the status) |
 
 use std::path::{Path, PathBuf};
 
@@ -60,6 +61,7 @@ pub const METHODS: &[&str] = &[
     "config",
     "clone",
     "trust",
+    "use_https",
 ];
 
 /// A folder inside the working copy.
@@ -202,11 +204,14 @@ pub struct ErrorInfo {
     /// The folder to trust (kind `untrusted`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Address to use instead of SSH (kind `ssh`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub https_url: Option<String>,
 }
 
 impl From<Error> for ErrorInfo {
     fn from(e: Error) -> Self {
-        Self { kind: e.kind().into(), message: e.to_string(), folder: e.untrusted_folder().map(str::to_string) }
+        Self { kind: e.kind().into(), message: e.to_string(), folder: e.untrusted_folder().map(str::to_string), https_url: e.https_url().map(str::to_string) }
     }
 }
 
@@ -353,6 +358,11 @@ pub async fn trust<H: Host>(host: H, _profile: &Profile, p: DirParams) -> Outcom
     Outcome { result, log }
 }
 
+/// Replaces SSH by HTTPS for the server, see [`WorkingCopy::use_https`].
+pub async fn use_https<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<String> {
+    with(host, profile, &p.dir, &p.workflow, async |wf| wf.use_https().await).await
+}
+
 fn params<P: DeserializeOwned>(params: Value) -> Result<P> {
     let params = if params.is_null() { Value::Object(Default::default()) } else { params };
     serde_json::from_value(params).map_err(|e| Error::InvalidRequest(tf!("Invalid parameters: {error}", error = e)))
@@ -390,6 +400,7 @@ pub async fn call<H: Host>(host: H, profile: &Profile, method: &str, p: Value) -
         "config" => run!(config),
         "clone" => run!(clone),
         "trust" => run!(trust),
+        "use_https" => run!(use_https),
         other => Reply::from(Outcome::<()>::err(Error::InvalidRequest(tf!(
             "Unknown method \"{method}\" (known: {methods})",
             method = other,

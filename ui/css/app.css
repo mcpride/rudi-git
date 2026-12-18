@@ -476,6 +476,17 @@ main {
   font-size: 0.9rem;
 }
 
+.note-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.note-action button {
+  white-space: nowrap;
+}
+
 .note-warn {
   border-left: 4px solid var(--warn);
 }

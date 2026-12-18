@@ -147,6 +147,9 @@ pub struct Status {
     pub merge_request: Option<MergeRequest>,
     /// Other open merge requests of Rudi branches (possible conflicts).
     pub other_requests: Vec<MergeRequest>,
+    /// The server could not be reached by SSH: address of the repository with HTTPS
+    /// ([`WorkingCopy::use_https`]).
+    pub https_url: Option<String>,
     /// Non-fatal problems (offline, missing token, ...).
     pub warnings: Vec<String>,
 }
@@ -840,9 +843,12 @@ impl<H: Host> WorkingCopy<H> {
     /// Current state. With `online`, merge requests are read from the server (errors become warnings).
     pub async fn status(&self, opts: StatusOptions) -> Result<Status> {
         let mut warnings = Vec::new();
+        let mut https_url = None;
         if opts.fetch
             && let Err(e) = self.git.query_net(&["fetch", "--prune", self.remote()]).await
         {
+            let e = self.net_error(e).await;
+            https_url = e.https_url().map(str::to_string);
             warnings.push(tf!("The server could not be reached: {error}", error = e));
         }
         let snap = self.git.snapshot().await?;
@@ -878,6 +884,7 @@ impl<H: Host> WorkingCopy<H> {
             can_review: false,
             merge_request: None,
             other_requests: Vec::new(),
+            https_url,
             warnings,
         };
         if let Some(b) = st.branch.as_deref().filter(|b| *b != st.default_branch) {
@@ -1019,7 +1026,9 @@ impl<H: Host> WorkingCopy<H> {
         let remote = self.selected.config.git.remote.trim().to_string();
         let on_server = |branch: &str| format!("refs/remotes/{remote}/{branch}");
         let base = self.selected_base().await;
-        self.git.run_net(&["fetch", "--prune", &remote]).await?;
+        if let Err(e) = self.git.run_net(&["fetch", "--prune", &remote]).await {
+            return Err(self.net_error(e).await);
+        }
         let commit = opts.commit.as_deref().map(str::trim).filter(|c| !c.is_empty());
         let branch = match opts.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
             Some(b) => b.to_string(),
@@ -1184,9 +1193,70 @@ impl<H: Host> WorkingCopy<H> {
             push.extend(["-o", "ci.skip"]);
         }
         push.extend([self.remote(), report.branch.as_str()]);
-        self.git.run_net(&push).await?;
+        if let Err(e) = self.git.run_net(&push).await {
+            return Err(self.net_error(e).await);
+        }
         report.pushed = true;
         Ok(report)
+    }
+
+    /// The HTTPS address for an SSH one.
+    fn https_for(&self, url: &str) -> Option<String> {
+        let (base, project) = forge::parse_remote(url).filter(|_| forge::is_ssh(url))?;
+        let configured = self.config.forge.url.trim().trim_end_matches('/');
+        let base = if configured.is_empty() { base.as_str() } else { configured };
+        base.starts_with("https://").then(|| format!("{base}/{project}.git"))
+    }
+
+    /// HTTPS addresses of the remote where it uses SSH; `true`: its separate address for pushing.
+    async fn https_urls(&self) -> Vec<(bool, String)> {
+        let remote = self.remote();
+        let mut urls = Vec::new();
+        if let Some(u) = self.git.try_query(&["remote", "get-url", remote]).await.and_then(|u| self.https_for(&u)) {
+            urls.push((false, u));
+        }
+        if self.git.try_query(&["config", "--get-all", &format!("remote.{remote}.pushurl")]).await.is_some()
+            && let Some(u) = self.git.try_query(&["remote", "get-url", "--push", remote]).await.and_then(|u| self.https_for(&u))
+        {
+            urls.push((true, u));
+        }
+        urls
+    }
+
+    /// The error of a command that contacted the server, as [`Error::Ssh`] when HTTPS may help.
+    async fn net_error(&self, e: Error) -> Error {
+        match e {
+            Error::Git { command, message } if forge::is_ssh_failure(&message) => match self.https_urls().await.into_iter().next() {
+                Some((_, https_url)) => Error::Ssh { command, message, https_url },
+                None => Error::Git { command, message },
+            },
+            e => e,
+        }
+    }
+
+    /// Uses HTTPS instead of SSH for the server from now on (in the git configuration of this
+    /// repository) and returns the new address. Nothing is changed unless the server answers by
+    /// HTTPS; git's credential helper may ask the user to sign in.
+    pub async fn use_https(&self) -> Result<String> {
+        let urls = self.https_urls().await;
+        let Some((_, https_url)) = urls.first().cloned() else {
+            return Err(Error::Workflow(t("The server is not addressed by SSH, there is nothing to change.")));
+        };
+        for (_, url) in &urls {
+            self.git
+                .query_net(&["ls-remote", url, "HEAD"])
+                .await
+                .map_err(|e| Error::Workflow(tf!("The server could not be reached by HTTPS either, nothing was changed: {error}", error = e)))?;
+        }
+        for (push, url) in &urls {
+            let mut args = vec!["remote", "set-url"];
+            if *push {
+                args.push("--push");
+            }
+            args.extend([self.remote(), url]);
+            self.git.run(&args).await?;
+        }
+        Ok(https_url)
     }
 
     /// Kind of server: configured, or for `auto` derived from its address; `None` for git only.

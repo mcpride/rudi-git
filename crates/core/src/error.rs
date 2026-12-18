@@ -12,6 +12,14 @@ pub enum Error {
         command: String,
         message: String,
     },
+    /// The SSH connection to the server failed, but the server may be reachable by HTTPS
+    /// ([`crate::WorkingCopy::use_https`]).
+    Ssh {
+        command: String,
+        message: String,
+        /// Address of the repository with HTTPS.
+        https_url: String,
+    },
     /// `git` could not be started: not installed or not on the `PATH`.
     GitNotFound,
     /// The folder is not inside a git working copy.
@@ -28,10 +36,11 @@ pub enum Error {
 }
 
 impl Error {
-    /// Stable identifier for front ends (`git`, `git_not_found`, `not_a_repository`, `untrusted`, …).
+    /// Stable identifier for front ends (`git`, `git_not_found`, `not_a_repository`, `untrusted`, `ssh`, …).
     pub fn kind(&self) -> &'static str {
         match self {
             Error::Git { .. } => "git",
+            Error::Ssh { .. } => "ssh",
             Error::GitNotFound => "git_not_found",
             Error::NotARepository(_) => "not_a_repository",
             Error::Untrusted(_) => "untrusted",
@@ -51,12 +60,20 @@ impl Error {
             _ => None,
         }
     }
+
+    /// The address to use instead of SSH ([`Error::Ssh`]).
+    pub fn https_url(&self) -> Option<&str> {
+        match self {
+            Error::Ssh { https_url, .. } => Some(https_url),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Git { command, message } => write!(f, "git {command}: {message}"),
+            Error::Git { command, message } | Error::Ssh { command, message, .. } => write!(f, "git {command}: {message}"),
             Error::GitNotFound => f.write_str(&t(
                 "git was not found. Install git (on Windows: Git for Windows with the option \"Git from the command line and also from 3rd-party software\") and start the program again.",
             )),

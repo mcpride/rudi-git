@@ -55,6 +55,7 @@ function toast(text, kind = "info") {
 /** Shows an error; `dir` is the folder it is about. */
 function showError(error, dir) {
   if (error.kind === "untrusted" && dir) return trustDialog(error, dir);
+  if (error.https_url && dir) return httpsDialog(error, dir);
   openDialog(t("error.title"), [h("p", { class: "error-text" }, error.message || String(error))], [
     h("button", { type: "button", class: "primary", onclick: closeDialog }, t("close")),
   ]);
@@ -167,6 +168,8 @@ async function refresh(online) {
   }
   const old = app.status;
   app.status = reply.result;
+  // Only an online check can find out; keep the offer until the next one.
+  if (!online) app.status.https_url = old?.https_url;
   // New files are selected, deselected files stay deselected.
   const paths = new Set(app.status.changed.map((c) => c.path));
   const known = new Set((old?.changed || []).map((c) => c.path));
@@ -362,6 +365,11 @@ function renderRepo() {
     notes.push(h("div", { class: "note" }, t("other_requests", { list: s.other_requests.map((m) => m.title).join(", ") })));
   for (const w of new Set([...i.warnings, ...s.warnings])) notes.push(h("div", { class: "note note-warn" }, w));
 
+  if (s.https_url) {
+    const open = () => httpsDialog({ https_url: s.https_url }, app.dir);
+    notes.push(h("div", { class: "note note-warn note-action" }, h("span", {}, t("https.offer")), h("button", { type: "button", onclick: open }, t("https.ok") + "…")));
+  }
+
   fill($("repo"),
     h(
       "div",
@@ -481,6 +489,28 @@ function trustDialog(error, dir) {
       h("p", { class: "warning" }, t("trust.warning")),
     ],
     [cancelButton(), h("button", { type: "button", class: "primary", onclick: run }, t("trust.ok"))],
+  );
+}
+
+/** The SSH connection failed (blocked port, missing key): offer HTTPS for this repository. */
+function httpsDialog(error, dir) {
+  const run = async () => {
+    closeDialog();
+    const url = await call("use_https", { dir }, "busy.https");
+    if (!url) return;
+    toast(t("done.https", { url }), "ok");
+    await reloadInfo();
+    await refresh(true);
+  };
+  openDialog(
+    t("https.title"),
+    [
+      h("p", {}, t("https.text")),
+      h("p", {}, h("strong", { class: "path" }, error.https_url)),
+      h("p", { class: "muted" }, t("https.check")),
+      error.message ? h("details", { class: "advanced" }, h("summary", {}, t("https.details")), h("p", { class: "error-text" }, error.message)) : null,
+    ],
+    [cancelButton(), h("button", { type: "button", class: "primary", onclick: run }, t("https.ok"))],
   );
 }
 
