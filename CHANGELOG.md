@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.0](https://github.com/mcpride/rudi-git/compare/v0.2.0...v0.3.0) (2026-12-18)
+
+### Features
+
+* offer to trust a working copy of another user ([d9cc717](https://github.com/mcpride/rudi-git/commit/d9cc717363cc3a0a0137e156a1a48f996b326c57))
+
+### Bug Fixes
+
+* allow asking for a review while files are not saved ([fd8181b](https://github.com/mcpride/rudi-git/commit/fd8181b97e81e8a25f7af7a7c77b92b76132c1a8))
+
 ## [0.2.0](https://github.com/mcpride/rudi-git/compare/v0.1.2...v0.2.0) (2026-12-17)
 
 ### Features
