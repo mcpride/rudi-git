@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0](https://github.com/mcpride/rudi-git/compare/v0.6.0...v0.7.0) (2026-12-18)
+
+### Features
+
+* submodules follow when getting the latest version ([cc45372](https://github.com/mcpride/rudi-git/commit/cc45372a8c0764db0fbdd8225214761bc123c38f))
+
 ## [0.6.0](https://github.com/mcpride/rudi-git/compare/v0.5.0...v0.6.0) (2026-12-18)
 
 ### Features
