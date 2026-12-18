@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.0](https://github.com/mcpride/rudi-git/compare/v0.3.0...v0.4.0) (2026-12-18)
+
+### Features
+
+* choose the branch name when saving and the version to get ([8c071ae](https://github.com/mcpride/rudi-git/commit/8c071aed2748426afed179ccf6a29804a81a75e0))
+
 ## [0.3.0](https://github.com/mcpride/rudi-git/compare/v0.2.0...v0.3.0) (2026-12-18)
 
 ### Features

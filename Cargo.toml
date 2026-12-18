@@ -5,7 +5,7 @@ members = ["crates/*", "apps/*", "xtask"]
 default-members = ["crates/core", "crates/native", "crates/mcp", "apps/cli", "apps/gui"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
@@ -15,8 +15,8 @@ publish = false
 [workspace.dependencies]
 # internal
 # `version` is needed to publish the crates that depend on them.
-rudi-git = { path = "crates/core", version = "0.3.0" }
-rudi-git-native = { path = "crates/native", version = "0.3.0" }
+rudi-git = { path = "crates/core", version = "0.4.0" }
+rudi-git-native = { path = "crates/native", version = "0.4.0" }
 rudi-mcp = { path = "crates/mcp" }
 
 # external
