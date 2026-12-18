@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0](https://github.com/mcpride/rudi-git/compare/v0.4.0...v0.5.0) (2026-12-18)
+
+### Features
+
+* named workflows, e.g. for a release phase ([1061dd8](https://github.com/mcpride/rudi-git/commit/1061dd84150dbc84d9415576832716f4df1dd100))
+
 ## [0.4.0](https://github.com/mcpride/rudi-git/compare/v0.3.0...v0.4.0) (2026-12-18)
 
 ### Features
