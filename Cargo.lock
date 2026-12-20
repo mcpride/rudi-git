@@ -2991,7 +2991,7 @@ dependencies = [
 
 [[package]]
 name = "rudi-git"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "pollster",
  "serde",
@@ -3002,7 +3002,7 @@ dependencies = [
 
 [[package]]
 name = "rudi-git-cli"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "clap",
  "rpassword",
@@ -3017,7 +3017,7 @@ dependencies = [
 
 [[package]]
 name = "rudi-git-native"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "pollster",
@@ -3029,7 +3029,7 @@ dependencies = [
 
 [[package]]
 name = "rudi-gui"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "rudi-git",
  "rudi-git-native",
@@ -3042,7 +3042,7 @@ dependencies = [
 
 [[package]]
 name = "rudi-mcp"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "rmcp",
  "rudi-git",
@@ -3055,7 +3055,7 @@ dependencies = [
 
 [[package]]
 name = "rudi-wasm"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "js-sys",
  "rudi-git",
@@ -5176,7 +5176,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.7.0"
+version = "0.8.0"
 
 [[package]]
 name = "yoke"

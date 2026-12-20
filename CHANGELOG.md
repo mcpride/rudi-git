@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.0](https://github.com/mcpride/rudi-git/compare/v0.7.0...v0.8.0) (2026-12-20)
+
+### Features
+
+* commit details, breaking changes and squash messages from the commits ([09c9f5d](https://github.com/mcpride/rudi-git/commit/09c9f5d7ddd097c4f88509b799154612b4ecc39f))
+
 ## [0.7.0](https://github.com/mcpride/rudi-git/compare/v0.6.0...v0.7.0) (2026-12-18)
 
 ### Features
