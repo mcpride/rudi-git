@@ -73,6 +73,7 @@ impl FakeForge {
         MergeRequest {
             iid,
             title: d.title.clone(),
+            description: d.description.clone(),
             url: format!("https://gitlab.example.com/group/app/-/merge_requests/{iid}"),
             state: MergeRequestState::Open,
             source_branch: d.source_branch.clone(),
@@ -107,7 +108,12 @@ impl Forge for FakeForge {
     }
     async fn update_merge_request(&self, iid: u64, d: &MergeRequestDraft) -> rudi_git::Result<MergeRequest> {
         self.drafts.lock().unwrap().push(d.clone());
-        Ok(Self::mr(iid, d))
+        let mr = Self::mr(iid, d);
+        self.requests.lock().unwrap()[iid as usize - 1] = mr.clone();
+        Ok(mr)
+    }
+    async fn squash_keeps_description(&self) -> rudi_git::Result<Option<bool>> {
+        Ok(Some(false)) // the template of a new GitLab project
     }
 }
 
@@ -154,14 +160,14 @@ fn get_save_publish_cycle() {
 
     // Save only a selection first: new personal branch, commit, push (with the GitLab push option ci.skip).
     let mut opts: SaveOptions = block_on(wf.save_defaults());
-    assert_eq!(opts.message, "Update content");
+    assert_eq!(opts.message, "update content");
     opts.ci_skip = true;
     let unknown = SaveOptions { files: Some(vec!["notes.txt".into()]), ..opts.clone() };
     assert!(block_on(wf.save(&unknown)).is_err(), "only changed content can be selected");
     let saved = block_on(wf.save(&SaveOptions { files: Some(vec!["docs/index.md".into()]), ..opts.clone() })).unwrap();
     assert!(saved.created_branch && saved.pushed);
     assert!(saved.branch.starts_with("changes/anna.mueller/"), "{}", saved.branch);
-    assert_eq!(git(&work, &["log", "-1", "--format=%s"]), "docs: Update content");
+    assert_eq!(git(&work, &["log", "-1", "--format=%s"]), "docs: update content");
     assert_eq!(git(&work, &["show", "--name-only", "--format=", "HEAD"]), "docs/index.md");
     assert!(git(&work, &["ls-remote", "--heads", "origin"]).contains(&saved.branch));
     // The rest of the content follows on the same branch.
@@ -240,6 +246,51 @@ fn review_with_unsaved_files_and_save_afterwards() {
     assert!(block_on(wf.publish(&forge, &popts)).is_err());
     assert!(block_on(wf.save(&SaveOptions { files: Some(Vec::new()), ..Default::default() })).unwrap().pushed);
     assert!(status().can_review);
+}
+
+/// Commits combined when merging: the server makes the remaining commit from title and
+/// description, so both tell the most significant type and the breaking changes.
+#[test]
+fn squash_message_from_the_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dev, work) = setup(tmp.path());
+    std::fs::create_dir_all(work.join(".git").join("rudi")).unwrap();
+    std::fs::write(work.join(".git").join("rudi").join("local.toml"), "[publish]\nsquash = true\ndescription = \"\"\n").unwrap();
+    let wf = detect(&work);
+    let forge = FakeForge::default();
+    let save = |prefix: &str, message: &str, opts: SaveOptions| {
+        std::fs::write(work.join("docs").join("index.md"), format!("# {message}\n")).unwrap();
+        block_on(wf.save(&SaveOptions { prefix: prefix.into(), message: message.into(), ..opts })).unwrap()
+    };
+    let status = || block_on(wf.status(StatusOptions::default())).unwrap();
+    let publish = || block_on(wf.publish(&forge, &block_on(wf.publish_defaults()))).unwrap();
+
+    save("docs", "describe backups", SaveOptions { details: "First line.\n\nSecond paragraph.".into(), ..Default::default() });
+    assert_eq!(git(&work, &["log", "-1", "--format=%s|%b"]), "docs: describe backups|First line.\n\nSecond paragraph.");
+    let first = publish();
+    assert_eq!((first.merge_request.title.as_str(), first.warnings.len()), ("docs: describe backups", 0));
+    assert_eq!(first.merge_request.description, "First line.\n\nSecond paragraph.");
+    assert!(status().warnings.is_empty());
+
+    // Saving into the open merge request: its title no longer tells the truth.
+    save("feat", "add chapter", SaveOptions::default());
+    assert!(status().warnings.iter().any(|w| w.contains("no longer fits")), "{:?}", status().warnings);
+    let second = publish();
+    assert!(!second.created);
+    assert_eq!(second.merge_request.title, "feat: add chapter");
+    assert_eq!(second.merge_request.description, "- docs: describe backups\n- feat: add chapter");
+    assert!(status().warnings.is_empty());
+
+    save("fix", "rename page", SaveOptions { breaking: true, breaking_description: "links change".into(), ..Default::default() });
+    assert_eq!(git(&work, &["log", "-1", "--format=%B"]), "fix: rename page\n\nBREAKING CHANGE: links change");
+    assert_eq!(status().warnings.len(), 1);
+    let third = publish();
+    assert_eq!(third.merge_request.title, "feat: add chapter");
+    assert!(third.merge_request.description.ends_with("- fix: rename page\n\nBREAKING CHANGE: links change"), "{}", third.merge_request.description);
+    assert!(third.warnings[0].contains("uses only the title"), "{:?}", third.warnings);
+    assert!(status().warnings.is_empty());
+    let without = PublishOptions { description: "My text".into(), ..block_on(wf.publish_defaults()) };
+    assert!(block_on(wf.publish(&forge, &without)).unwrap().warnings[0].contains("most significant change"));
 }
 
 /// "Get latest version" of another branch or a tag, and saving into a branch with a chosen name.
@@ -578,9 +629,14 @@ fn json_api() {
     assert_eq!(info["configured"], true);
     assert_eq!(info["token_page"], "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=Rudi&scopes=api");
     std::fs::write(work.join("docs").join("index.md"), "changed\n").unwrap();
-    let reply = block_on(api::call(host(), &Profile::rudi(), "save", serde_json::json!({ "dir": dir, "message": "Fix typo", "kind": "fix" })));
+    let reply = block_on(api::call(
+        host(),
+        &Profile::rudi(),
+        "save",
+        serde_json::json!({ "dir": dir, "message": "correct typo", "kind": "fix", "details": "In the title.", "breaking_description": "new anchor" }),
+    ));
     assert!(reply.error.is_none(), "{reply:?}");
-    assert_eq!(reply.result.unwrap()["message"], "fix: Fix typo");
+    assert_eq!(reply.result.unwrap()["message"], "fix: correct typo\n\nIn the title.\n\nBREAKING CHANGE: new anchor");
     assert!(reply.log.iter().any(|l| l.starts_with("git push")), "{:?}", reply.log);
     let status = block_on(api::call(host(), &Profile::rudi(), "status", serde_json::json!({ "dir": dir }))).result.unwrap();
     assert_eq!(status["state"], "saved");

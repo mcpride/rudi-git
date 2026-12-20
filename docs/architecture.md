@@ -119,6 +119,14 @@ generated files): `can_review` of the status is true as soon as all commits of t
 the server and it is not merged yet, also in the state `modified`. Saving stays possible while the
 merge request is open; the new commits become part of it.
 
+Commit messages and squashing are in [commit.rs](../crates/core/src/commit.rs). The message a
+squash merge creates can only be given to GitLab and GitHub at the moment of merging
+(`squash_commit_message`, `commit_message`), and Rudi never merges. So `publish_defaults` puts it
+into the title and the description, from which the servers make the commit. An existing title stays
+as long as its type fits the commits. `[skip ci]` is removed, because on the target branch it would
+skip the release. `status` warns when commits saved later are missing there, `publish` when the
+server ignores the description (`Forge::squash_keeps_description`).
+
 Submodules: `git switch` leaves them at the old version. They would be listed as changes, and saving
 them would undo the update for everyone. So `get_latest` also runs `git submodule update` for those
 that are checked out; with `update_submodules` it adds `--remote`, and newer versions are changes to

@@ -84,8 +84,14 @@ pub struct SaveInput {
     pub dir: Option<String>,
     /// Id of another workflow for this call, see workflows (default: the selected one; "standard": the standard workflow).
     pub workflow: Option<String>,
-    /// Short description of the changes (default: from the configuration).
+    /// Summary of the changes in one line, without the kind: present tense, not capitalized, no period at the end (default: from the configuration).
     pub message: Option<String>,
+    /// Further details (what and why), the body of the commit message; only when the summary does not say enough.
+    pub details: Option<String>,
+    /// The changes break something for others, so the next version is a major one (default: false). Only when the user confirmed it.
+    pub breaking: Option<bool>,
+    /// What breaks and what to do about it (default: the summary). A text marks the changes as breaking.
+    pub breaking_description: Option<String>,
     /// Kind of change: feat (new content), fix (corrections), docs, chore or "" (default: from the configuration).
     pub kind: Option<String>,
     /// Skip the CI pipeline (default: from the configuration).
@@ -102,9 +108,9 @@ pub struct ReviewInput {
     pub dir: Option<String>,
     /// Id of another workflow for this call, see workflows (default: the selected one; "standard": the standard workflow).
     pub workflow: Option<String>,
-    /// Title of the merge/pull request (default: from the configuration).
+    /// Title of the merge/pull request (default: from the configuration; with publish.squash made from the commits, then better leave it out).
     pub title: Option<String>,
-    /// Description (default: from the configuration).
+    /// Description (default: from the configuration; with publish.squash also made from the commits, then better leave it out).
     pub description: Option<String>,
     /// Target branch (default: the default branch).
     pub target: Option<String>,
@@ -194,7 +200,11 @@ impl RudiServer {
 
     #[tool(description = "Save the changed content files on the server: commit and push to the user's personal branch (created when needed).")]
     async fn save_changes(&self, Parameters(i): Parameters<SaveInput>) -> Result<String, String> {
-        let p = json!({ "dir": self.dir(i.dir), "workflow": i.workflow, "message": i.message, "kind": i.kind, "ci_skip": i.ci_skip, "branch": i.branch, "files": i.files });
+        let p = json!({
+            "dir": self.dir(i.dir), "workflow": i.workflow, "message": i.message, "details": i.details, "kind": i.kind,
+            "breaking": i.breaking.unwrap_or(false), "breaking_description": i.breaking_description,
+            "ci_skip": i.ci_skip, "branch": i.branch, "files": i.files,
+        });
         self.call("save", p).await
     }
 

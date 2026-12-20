@@ -471,8 +471,8 @@ function closeDialog() {
 
 const cancelButton = () => h("button", { type: "button", onclick: closeDialog }, t("cancel"));
 
-function field(label, input) {
-  return h("label", { class: "field" }, h("span", {}, label), input);
+function field(label, input, hint) {
+  return h("label", { class: "field" }, h("span", {}, label), input, hint && h("small", { class: "muted" }, hint));
 }
 
 /** git refuses folders of other users: explain it and let the user decide. */
@@ -575,7 +575,23 @@ async function saveDialog() {
     kinds.map((k) => h("option", { value: k, selected: k === defaults.prefix }, t(`save.kind.${k || "none"}`))),
   );
   if (!kinds.includes(defaults.prefix)) kind.prepend(h("option", { value: defaults.prefix, selected: true }, defaults.prefix));
-  const message = h("textarea", { rows: 3, required: true }, defaults.message);
+  const message = h("input", { type: "text", required: true, value: defaults.message, autocomplete: "off" });
+  const details = h("textarea", { rows: 3 });
+  const breaking = h("input", { type: "checkbox" });
+  const breakingText = h("textarea", { rows: 2, disabled: true });
+  const breakingMark = h("strong", {});
+  breaking.addEventListener("change", () => {
+    breakingText.disabled = !breaking.checked;
+    // Also visible while the section is closed.
+    breakingMark.textContent = breaking.checked ? ": " + t("yes") : "";
+  });
+  const breakingBox = h(
+    "details",
+    { class: "advanced" },
+    h("summary", {}, t("save.breaking"), breakingMark),
+    h("label", { class: "check" }, breaking, t("save.breaking_check")),
+    field(t("save.breaking_text"), breakingText, t("save.breaking_hint")),
+  );
   const ciSkip = h("input", { type: "checkbox", checked: defaults.ci_skip });
   const branch = h("input", { type: "text", value: defaults.branch, autocomplete: "off", spellcheck: "false" });
   const branchName = h("span", { class: "path" }, defaults.branch);
@@ -604,7 +620,17 @@ async function saveDialog() {
     const all = files.length === app.status.changed.length;
     const r = await call(
       "save",
-      { dir: app.dir, message: message.value.trim(), kind: kind.value, ci_skip: ciSkip.checked, branch: name === defaults.branch ? null : name, files: all ? null : files.map((f) => f.path) },
+      {
+        dir: app.dir,
+        message: message.value.trim(),
+        details: details.value.trim(),
+        kind: kind.value,
+        breaking: breaking.checked,
+        breaking_description: breaking.checked ? breakingText.value.trim() : "",
+        ci_skip: ciSkip.checked,
+        branch: name === defaults.branch ? null : name,
+        files: all ? null : files.map((f) => f.path),
+      },
       "busy.save",
     );
     if (r) toast(r.nothing_to_do ? t("done.nothing") : t("done.save", { branch: r.branch }), "ok");
@@ -613,12 +639,14 @@ async function saveDialog() {
   openDialog(
     t("save.title"),
     [
-      field(t("save.message"), message),
+      field(t("save.message"), message, t("save.message_hint")),
+      field(t("save.details"), details, t("save.details_hint")),
       field(t("save.kind"), kind),
       files.length
         ? h("div", { class: "field" }, h("span", {}, t("save.files", { n: files.length })), h("ul", { class: "file-list compact" }, files.map((c) => h("li", {}, kindBadge(c.kind), h("span", { class: "path" }, c.path)))))
         : null,
       h("label", { class: "check" }, ciSkip, t("save.ci_skip")),
+      breakingBox,
       branchBox,
     ],
     [cancelButton(), h("button", { type: "button", class: "primary", onclick: run }, t("save.ok"))],
@@ -631,8 +659,9 @@ async function publishDialog() {
   if (!defaults) return;
   const mr = app.status.merge_request;
   const unsaved = app.status.changed.length;
-  const title = h("input", { type: "text", value: mr && mr.state === "open" ? mr.title : defaults.title });
-  const description = h("textarea", { rows: 4 }, defaults.description);
+  // With squash the defaults already consider the title of the open request.
+  const title = h("input", { type: "text", value: mr && mr.state === "open" && !defaults.squash ? mr.title : defaults.title });
+  const description = h("textarea", { rows: defaults.squash ? 8 : 4 }, defaults.description);
   const chosen = new Set(defaults.reviewers.map((r) => r.replace(/^@/, "")));
   const people = h("div", { class: "people" }, h("p", { class: "muted" }, t("publish.loading")));
   const filter = h("input", { type: "search", placeholder: t("publish.filter") });
@@ -668,6 +697,7 @@ async function publishDialog() {
     const r = await call("publish", { dir: app.dir, title: title.value.trim(), description: description.value, reviewers }, "busy.publish");
     if (r) {
       toast(t(r.created ? "done.publish_created" : "done.publish_updated", { ref: `${r.reference} ${r.merge_request.title}` }), "ok");
+      for (const w of r.warnings) toast(w, "error");
     }
     await refresh(false);
   };
@@ -675,6 +705,7 @@ async function publishDialog() {
     t("publish.title"),
     [
       unsaved ? h("p", { class: "note" }, t("publish.unsaved", { n: unsaved })) : null,
+      defaults.squash ? h("p", { class: "muted" }, t("publish.squash")) : null,
       field(t("publish.request_title"), title),
       field(t("publish.description"), description),
       h("div", { class: "field" }, h("span", {}, t("publish.reviewers")), filter, people, extra),

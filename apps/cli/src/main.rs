@@ -92,12 +92,21 @@ enum Command {
     },
     /// Save the changed files on the server, in your own branch.
     Save {
-        /// Short description of the changes.
+        /// Summary of the changes: present tense, not capitalized, no period at the end.
         #[arg(long, short)]
         message: Option<String>,
+        /// Further details (the body of the commit message).
+        #[arg(long, short, value_name = "TEXT")]
+        details: Option<String>,
         /// Kind of change: feat, fix, docs, chore or "" (none).
         #[arg(long)]
         kind: Option<String>,
+        /// The changes break something for others: the next version is a major one.
+        #[arg(long)]
+        breaking: bool,
+        /// What breaks (default: the summary); implies --breaking.
+        #[arg(long, value_name = "TEXT")]
+        breaking_description: Option<String>,
         /// Skip the CI pipeline (--ci-skip=false to run it).
         #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
         ci_skip: Option<bool>,
@@ -242,12 +251,15 @@ fn run(cli: &Cli) -> Result<(), String> {
                 }
             })
         }
-        Command::Save { message, kind, ci_skip, branch, files } => {
+        Command::Save { message, details, kind, breaking, breaking_description, ci_skip, branch, files } => {
             let p = api::SaveParams {
                 dir,
                 workflow,
                 message: message.clone(),
+                details: details.clone(),
                 kind: kind.clone(),
+                breaking: *breaking,
+                breaking_description: breaking_description.clone(),
                 ci_skip: *ci_skip,
                 branch: branch.clone(),
                 files: (!files.is_empty()).then(|| files.iter().map(|f| f.replace('\\', "/")).collect()),
@@ -263,7 +275,7 @@ fn run(cli: &Cli) -> Result<(), String> {
                 for f in &r.files {
                     println!("  {f}");
                 }
-                println!("Changes saved on the server ({}): {}", r.branch, r.message);
+                println!("Changes saved on the server ({}): {}", r.branch, r.message.lines().next().unwrap_or_default());
             })
         }
         Command::Review { title, description, target, reviewers } => {
@@ -278,6 +290,9 @@ fn run(cli: &Cli) -> Result<(), String> {
             cli.finish(block_on(api::publish(host(), &PROFILE, p)), |r| {
                 let what = if r.created { "created" } else { "updated" };
                 println!("Review request {what}: {} {} ({})", r.reference, r.merge_request.title, r.merge_request.url);
+                for w in &r.warnings {
+                    eprintln!("Warning: {w}");
+                }
             })
         }
         Command::Reviewers => cli.finish(block_on(api::reviewers(host(), &PROFILE, cli.at(&dir))), |users| {

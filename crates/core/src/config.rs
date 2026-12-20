@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::commit::BreakingStyle;
 use crate::host::Host;
 use crate::profile::Profile;
 use crate::secret::TokenRef;
@@ -115,13 +116,15 @@ pub struct SaveConfig {
     pub message: String,
     /// Conventional commit type put in front of the message (`feat`, `fix`, `docs`, `chore`; empty: none).
     pub semantic_prefix: String,
+    /// How a breaking change is marked in the commit message.
+    pub breaking_change: BreakingStyle,
     /// Skip the CI pipeline for the push.
     pub ci_skip: bool,
 }
 
 impl Default for SaveConfig {
     fn default() -> Self {
-        Self { message: "Update content".into(), semantic_prefix: "docs".into(), ci_skip: false }
+        Self { message: "update content".into(), semantic_prefix: "docs".into(), breaking_change: BreakingStyle::default(), ci_skip: false }
     }
 }
 
@@ -139,6 +142,10 @@ pub struct PublishConfig {
     pub assign_as: AssignAs,
     /// Offer previous committers of the changed files first as reviewers.
     pub offer_committers: bool,
+    /// Combine the commits when merging. GitLab gets it as a setting of the merge request; on
+    /// GitHub the person who merges chooses it. Title and description of the merge request are
+    /// made from the commits then ([`crate::commit::Squash`]), because the server makes the
+    /// remaining commit from them.
     pub squash: bool,
     pub remove_source_branch: bool,
 }
@@ -219,8 +226,12 @@ paths = []
 exclude = []
 
 [save]
-message = "Update content"
+# Summary: present tense, not capitalized, no period at the end
+message = "update content"
 semantic_prefix = "docs"   # feat | fix | docs | chore | "" (none)
+# footer: "BREAKING CHANGE: ..." at the end (Angular, default of semantic-release)
+# header: "feat!: ..." (Conventional Commits; semantic-release needs the preset "conventionalcommits")
+breaking_change = "footer"
 ci_skip = false
 
 [publish]
@@ -230,7 +241,11 @@ description = "Changes made with Rudi."
 reviewers = []             # user names (GitHub teams: org/team)
 assign_as = "reviewers"    # reviewers | assignees | both (GitHub teams can only review)
 offer_committers = true
-squash = false             # GitLab only (GitHub: repository settings)
+# true: combine the commits when merging (GitHub: the person who merges chooses it). Title and
+# description are then made from the commits. The server must use both for the squash commit:
+# GitLab: Settings > Merge requests > Squash commit message template: %{title}, blank line, %{description}
+# GitHub: Settings > General > Allow squash merging: "Pull request title and description"
+squash = false
 remove_source_branch = true
 
 # Named workflows the user can choose, e.g. for a release phase. They contain only the settings
@@ -438,17 +453,6 @@ pub fn expand(template: &str, vars: &[(&str, &str)]) -> String {
     s
 }
 
-/// Conventional commit message: `prefix: message` (and `[skip ci]` when the server has no push option for it).
-pub fn commit_message(prefix: &str, message: &str, skip_ci_in_message: bool) -> String {
-    let prefix = prefix.trim().trim_end_matches(':');
-    let message = message.trim();
-    let mut s = if prefix.is_empty() { message.to_string() } else { format!("{prefix}: {message}") };
-    if skip_ci_in_message {
-        s.push_str(" [skip ci]");
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,6 +606,8 @@ content.paths = ["i18n"]
         assert!(check("[forge]\ntoken = \"env:MY_TOKEN\"\n").is_ok());
         assert!(check("[forge]\nprovider = \"GitHub\"\n").is_ok());
         assert!(check("[x]\ny = \"github_pat_11ABCDEF\"\n").is_err(), "GitHub tokens are recognized anywhere");
+        assert!(check("[save]\nbreaking_change = \"header\"\n").is_ok_and(|(c, _)| c.save.breaking_change == BreakingStyle::Header));
+        assert!(check("[save]\nbreaking_change = \"!\"\n").is_err());
         assert!(matches!(check("[publish]\nassign_as = \"owners\"\n"), Err(Error::Config(m)) if m.contains("assignees")), "the valid values are named");
     }
 
@@ -613,9 +619,7 @@ content.paths = ["i18n"]
     }
 
     #[test]
-    fn messages() {
-        assert_eq!(commit_message("fix", "Update", false), "fix: Update");
-        assert_eq!(commit_message("", "Update", true), "Update [skip ci]");
+    fn placeholders() {
         assert_eq!(expand("rudi/{user}/{date}", &[("user", "anna"), ("date", "2026-11-05")]), "rudi/anna/2026-11-05");
     }
 }

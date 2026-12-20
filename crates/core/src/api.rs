@@ -111,9 +111,19 @@ pub struct SaveParams {
     /// Id of another workflow for this call, or `standard` (default: the selected one).
     #[serde(default)]
     pub workflow: Option<String>,
-    /// Short description of the changes (default: from the configuration).
+    /// Summary of the changes, the header of the commit message: present tense, not capitalized, no
+    /// period at the end (default: from the configuration).
     #[serde(default)]
     pub message: Option<String>,
+    /// Further details, the body of the commit message.
+    #[serde(default)]
+    pub details: Option<String>,
+    /// The changes break something for others (the next version is a major one).
+    #[serde(default)]
+    pub breaking: bool,
+    /// What breaks and what to do about it (default: the summary); a text implies `breaking`.
+    #[serde(default)]
+    pub breaking_description: Option<String>,
     /// Kind of change, the conventional commit type: feat, fix, docs, chore or "" (default: from the configuration).
     #[serde(default)]
     pub kind: Option<String>,
@@ -135,10 +145,10 @@ pub struct PublishParams {
     /// Id of another workflow for this call, or `standard` (default: the selected one).
     #[serde(default)]
     pub workflow: Option<String>,
-    /// Title of the merge/pull request (default: from the configuration).
+    /// Title of the merge/pull request (default: from the configuration, with `publish.squash` from the commits).
     #[serde(default)]
     pub title: Option<String>,
-    /// Description (default: from the configuration).
+    /// Description (default: from the configuration, with `publish.squash` also from the commits).
     #[serde(default)]
     pub description: Option<String>,
     /// Target branch (default: from the configuration or the default branch).
@@ -292,6 +302,9 @@ pub async fn save<H: Host>(host: H, profile: &Profile, p: SaveParams) -> Outcome
         if let Some(k) = p.kind {
             opts.prefix = k;
         }
+        opts.details = p.details.unwrap_or_default();
+        opts.breaking_description = p.breaking_description.unwrap_or_default();
+        opts.breaking = p.breaking || !opts.breaking_description.trim().is_empty();
         if let Some(c) = p.ci_skip {
             opts.ci_skip = c;
         }
@@ -316,15 +329,12 @@ pub async fn reviewers<H: Host>(host: H, profile: &Profile, p: DirParams) -> Out
 
 pub async fn publish<H: Host>(host: H, profile: &Profile, p: PublishParams) -> Outcome<PublishReport> {
     with(host, profile, &p.dir, &p.workflow, async |wf| {
-        let mut opts = wf.publish_defaults().await;
+        let mut opts = wf.publish_defaults_for(p.target.as_deref()).await;
         if let Some(v) = p.title {
             opts.title = v;
         }
         if let Some(v) = p.description {
             opts.description = v;
-        }
-        if let Some(v) = p.target.filter(|t| !t.trim().is_empty()) {
-            opts.target = v;
         }
         if let Some(v) = p.reviewers {
             opts.reviewers = v;
