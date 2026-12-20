@@ -36,6 +36,7 @@ fn merge_request(v: &Value) -> Option<MergeRequest> {
     Some(MergeRequest {
         iid: v.get("iid")?.as_u64()?,
         title: s("title"),
+        description: s("description"),
         url: s("web_url"),
         state,
         source_branch: s("source_branch"),
@@ -175,6 +176,15 @@ impl<H: Host> Forge for GitLab<'_, H> {
         let body = self.body(d, false).await?;
         merge_request(&self.send("PUT", &format!("/projects/{}/merge_requests/{iid}", self.project), Some(&body)).await?).ok_or_else(unexpected)
     }
+
+    async fn squash_keeps_description(&self) -> Result<Option<bool>> {
+        let project = self.get(&format!("/projects/{}", self.project)).await?;
+        // Without a template of its own (null) the project uses "%{title}".
+        Ok(project.get("squash_commit_template").map(|t| {
+            let template = t.as_str().unwrap_or_default();
+            template.contains("%{description}") || template.contains("%{all_commits}")
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -221,6 +231,18 @@ mod tests {
         assert_eq!(body["reviewer_ids"], json!([2]));
         assert!(body.get("assignee_ids").is_none(), "{body}");
         assert_eq!(body["source_branch"], json!("rudi/a"));
+    }
+
+    #[test]
+    fn squash_template() {
+        let keeps = |project: &str| {
+            let host = FakeHost::default();
+            host.answer("GET https://g.example/api/v4/projects/group%2Fapp", 200, project);
+            pollster::block_on(GitLab::new(&host, "https://g.example", "group/app", None).squash_keeps_description()).unwrap()
+        };
+        assert_eq!(keeps(r#"{"squash_commit_template": null}"#), Some(false));
+        assert_eq!(keeps(r#"{"squash_commit_template": "%{title}\n\n%{description}"}"#), Some(true));
+        assert_eq!(keeps("{}"), None);
     }
 
     #[test]

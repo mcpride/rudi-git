@@ -24,7 +24,8 @@ Susi the CAT, generalized to any repository.
 
 ```text
 rudi-cli status                       # state and what to do next
-rudi-cli save -m "Fix typos in the FAQ" --kind fix
+rudi-cli save -m "correct typos in the FAQ" --kind fix
+rudi-cli save -m "rename the export format" --kind feat --details "Why and how." --breaking
 rudi-cli review --reviewer bob
 rudi --json status                # the answer of the JSON API
 rudi-cli call repo_info               # any API method
@@ -56,6 +57,32 @@ git.default_branch = "rc/2.4"
 ```
 
 See [docs/concept-named-workflows.md](docs/concept-named-workflows.md) for the details.
+
+**Commit messages** follow the form semantic-release reads: the summary is the header (present
+tense, not capitalized, no period at the end), the optional details are the body. *Breaking
+change* in the app (`--breaking` on the command line) marks incompatible changes:
+
+```toml
+[save]
+breaking_change = "footer"   # "BREAKING CHANGE: …" at the end (Angular, the default of semantic-release)
+                             # or "header": "feat!: …" (Conventional Commits)
+```
+
+Only use `header` when the release tool knows it: the default preset of semantic-release
+(`angular`) does not recognize `feat!: …` as a feature or as anything else, so there would be no
+release at all. It needs the preset `conventionalcommits`.
+
+**Combining the commits (squash).** With `publish.squash = true` only one commit remains after
+merging. The server makes it from the title and the description of the merge request, so Rudi
+builds both from the saved commits: the title is the header of the first commit with the most
+significant type (`feat` before `fix` before the others), the description lists the different
+headers and ends with the breaking changes. Both can be edited before asking for the review; when
+later changes no longer fit, Rudi says so. A maintainer sets once that the server uses both:
+
+| Server | Setting |
+|---|---|
+| GitLab | *Settings › Merge requests › Squash commit message template*: `%{title}`, a blank line, `%{description}`. The default is only `%{title}`: a `BREAKING CHANGE` in the description would be lost (Rudi warns about that) |
+| GitHub | *Settings › General › Allow squash merging*: "Pull request title and description". GitHub cannot preset squashing for a pull request; the person who merges chooses *Squash and merge* |
 
 Personal overrides go into `.git/rudi/local.toml`, user defaults into
 `%APPDATA%\rudi\config.toml` (Linux: `~/.config/rudi/`, macOS: `~/Library/Application Support/rudi/`).

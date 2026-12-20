@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::commit::{self, NewCommit, Squash};
 use crate::config::{self, Config, Files, STANDARD, Settings};
 use crate::forge::github::GitHub;
 use crate::forge::gitlab::GitLab;
@@ -198,10 +199,19 @@ pub struct GetLatestReport {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveOptions {
-    /// Commit message without prefix.
+    /// Summary of the changes: the header of the commit message without the type.
     pub message: String,
+    /// Further details: the body of the commit message.
+    #[serde(default)]
+    pub details: String,
     /// Conventional commit type (`feat`, `fix`, `docs`, `chore`, empty).
     pub prefix: String,
+    /// The changes break something for others; marked according to `save.breaking_change`.
+    #[serde(default)]
+    pub breaking: bool,
+    /// What breaks (empty: the summary).
+    #[serde(default)]
+    pub breaking_description: String,
     pub ci_skip: bool,
     /// Name of a new branch (default: from the pattern when on the default branch).
     #[serde(default)]
@@ -242,6 +252,8 @@ pub struct PublishReport {
     /// `!12` or `#12`.
     pub reference: String,
     pub created: bool,
+    /// Reasons why a release tool may not see all changes after a squash merge.
+    pub warnings: Vec<String>,
 }
 
 /// What "get latest version" can check out, as known since the last `git fetch`.
@@ -782,20 +794,74 @@ impl<H: Host> WorkingCopy<H> {
     /// Default options of "save changes" (from the configuration).
     pub async fn save_defaults(&self) -> SaveOptions {
         let s = &self.config.save;
-        SaveOptions { message: self.expand(&s.message).await, prefix: s.semantic_prefix.trim().to_string(), ci_skip: s.ci_skip, branch: None, files: None }
+        SaveOptions { message: self.expand(&s.message).await, prefix: s.semantic_prefix.trim().to_string(), ci_skip: s.ci_skip, ..Default::default() }
     }
 
     /// Default options of "ask for review" (from the configuration).
     pub async fn publish_defaults(&self) -> PublishOptions {
+        self.publish_defaults_for(None).await
+    }
+
+    /// Like [`WorkingCopy::publish_defaults`], for another target branch than the configured one.
+    /// When the commits are combined (`publish.squash`), title and description are made from them.
+    pub async fn publish_defaults_for(&self, target: Option<&str>) -> PublishOptions {
         let p = &self.config.publish;
-        PublishOptions {
+        let target = match target.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(t) => t.to_string(),
+            None => self.target_branch().await,
+        };
+        let mut opts = PublishOptions {
             title: self.expand(&p.title).await,
             description: self.expand(&p.description).await,
-            target: self.target_branch().await,
+            target,
             reviewers: p.reviewers.clone(),
             squash: p.squash,
             remove_source_branch: p.remove_source_branch,
+        };
+        if opts.squash
+            && let Some(s) = self.squash(&opts.target).await
+        {
+            let branch = self.git.current_branch().await.unwrap_or_default();
+            let current = self.cached_merge_request(&branch).await.filter(|m| m.state == MergeRequestState::Open);
+            if let Some(title) = s.title(current.as_ref().map(|m| m.title.as_str())) {
+                opts.title = title;
+            }
+            opts.description = commit::paragraphs([opts.description.as_str(), s.description.as_str()]);
         }
+        opts
+    }
+
+    /// The commits of the current branch that `target` does not have, summed up for a squash merge.
+    async fn squash(&self, target: &str) -> Option<Squash> {
+        let range = format!("{}..HEAD", self.remote_ref(target));
+        let out = self.git.try_query(&["log", "--reverse", "--no-merges", "--format=%B%x00", &range]).await?;
+        Squash::of(out.split('\0'), self.config.save.breaking_change)
+    }
+
+    /// Whether commits saved after asking for the review are missing in the title or description,
+    /// from which the server makes the commit.
+    async fn review_outdated(&self, mr: Option<&MergeRequest>) -> bool {
+        let Some(mr) = mr.filter(|m| self.config.publish.squash && m.state == MergeRequestState::Open) else { return false };
+        self.squash(&mr.target_branch).await.is_some_and(|s| s.is_outdated(&mr.title, &mr.description))
+    }
+
+    /// What a release tool would miss in the commit of a squash merge.
+    async fn squash_warnings<F: Forge>(&self, forge: &F, draft: &MergeRequestDraft) -> Vec<String> {
+        if !draft.squash {
+            return Vec::new();
+        }
+        if self.squash(&draft.target_branch).await.is_some_and(|s| s.is_outdated(&draft.title, &draft.description)) {
+            return vec![t(
+                "The title and description do not show the most significant change of the saved commits (its type or a breaking change). After the commits are combined, a release tool will not see it.",
+            )];
+        }
+        // Best effort: the settings may not be visible with this token.
+        if commit::breaking_only_in_description(&draft.title, &draft.description) && matches!(forge.squash_keeps_description().await, Ok(Some(false))) {
+            return vec![t(
+                "The breaking change is in the description, but the server uses only the title when it combines the commits: a release tool will not see it. A maintainer can add the description to the squash commit message in the settings of the project.",
+            )];
+        }
+        Vec::new()
     }
 
     /// Branch "save changes" uses when none is given: the current one, or a new one when on the
@@ -907,6 +973,9 @@ impl<H: Host> WorkingCopy<H> {
         }
         let request = st.merge_request.as_ref().map(|m| m.state);
         st.can_review = on_server && self.config.has_forge() && request != Some(MergeRequestState::Merged);
+        if st.can_review && self.review_outdated(st.merge_request.as_ref()).await {
+            st.warnings.push(t("The title or description of the review no longer fits the saved changes. Ask for a review again to update them."));
+        }
         st.state = state_of(&st);
         st.label = st.state.label();
         st.hint = match st.state {
@@ -1217,7 +1286,15 @@ impl<H: Host> WorkingCopy<H> {
         let provider = self.provider().await;
         // GitLab skips the pipeline with a push option, GitHub Actions and others with "[skip ci]".
         let push_option = opts.ci_skip && provider == Some(Provider::GitLab);
-        let message = config::commit_message(&opts.prefix, &opts.message, opts.ci_skip && !push_option);
+        let message = NewCommit {
+            kind: &opts.prefix,
+            summary: &opts.message,
+            details: &opts.details,
+            breaking: opts.breaking.then_some(opts.breaking_description.as_str()),
+            style: self.config.save.breaking_change,
+            skip_ci: opts.ci_skip && !push_option,
+        }
+        .message();
         let mut report = SaveReport {
             branch: current.clone().unwrap_or_default(),
             created_branch: false,
@@ -1232,7 +1309,7 @@ impl<H: Host> WorkingCopy<H> {
             return Ok(report);
         }
         if !changed.is_empty() {
-            if message.trim().is_empty() {
+            if opts.message.trim().is_empty() {
                 return Err(Error::Workflow(t("Describe your changes in a few words.")));
             }
             self.check_identity().await?;
@@ -1449,7 +1526,8 @@ impl<H: Host> WorkingCopy<H> {
         };
         self.remember_merge_request(&branch, Some(&merge_request)).await;
         let reference = self.provider().await.unwrap_or(Provider::GitLab).reference(merge_request.iid);
-        Ok(PublishReport { merge_request, reference, created })
+        let warnings = self.squash_warnings(forge, &draft).await;
+        Ok(PublishReport { merge_request, reference, created, warnings })
     }
 
     /// Facts about the working copy for the front ends.

@@ -21,6 +21,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod api;
+pub mod commit;
 pub mod config;
 pub mod error;
 pub mod forge;
@@ -33,6 +34,7 @@ pub mod secret;
 pub mod selection;
 pub mod workflow;
 
+pub use commit::BreakingStyle;
 pub use config::Config;
 pub use error::{Error, Result};
 pub use forge::{Forge, MergeRequest, MergeRequestDraft, MergeRequestState, Provider, User};

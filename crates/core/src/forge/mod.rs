@@ -80,6 +80,8 @@ pub struct MergeRequest {
     /// Project-local number (`!12`, `#12`).
     pub iid: u64,
     pub title: String,
+    #[serde(default)]
+    pub description: String,
     pub url: String,
     pub state: MergeRequestState,
     pub source_branch: String,
@@ -126,6 +128,11 @@ pub trait Forge {
     async fn merge_requests(&self, query: &MergeRequestQuery) -> Result<Vec<MergeRequest>>;
     async fn create_merge_request(&self, draft: &MergeRequestDraft) -> Result<MergeRequest>;
     async fn update_merge_request(&self, iid: u64, draft: &MergeRequestDraft) -> Result<MergeRequest>;
+    /// Whether the commit of a squash merge contains the description of the merge request or the
+    /// messages of its commits, not just the title (`None`: the server does not tell).
+    async fn squash_keeps_description(&self) -> Result<Option<bool>> {
+        Ok(None)
+    }
 }
 
 /// The server of a working copy: GitLab or GitHub.
@@ -174,6 +181,13 @@ impl<H: Host> Forge for ForgeClient<'_, H> {
         match self {
             ForgeClient::GitLab(f) => f.update_merge_request(iid, draft).await,
             ForgeClient::GitHub(f) => f.update_merge_request(iid, draft).await,
+        }
+    }
+
+    async fn squash_keeps_description(&self) -> Result<Option<bool>> {
+        match self {
+            ForgeClient::GitLab(f) => f.squash_keeps_description().await,
+            ForgeClient::GitHub(f) => f.squash_keeps_description().await,
         }
     }
 }

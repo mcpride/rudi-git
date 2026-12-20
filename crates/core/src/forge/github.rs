@@ -3,8 +3,9 @@
 //!
 //! Pull requests are the workflow's merge requests. Reviewers are user logins or teams written as
 //! `org/team`; the author cannot review their own pull request and is left out. Assignees are
-//! users only (teams can only review). GitHub has no per-pull-request settings for squashing and
-//! deleting the branch (both are repository settings), so these draft fields are ignored.
+//! users only (teams can only review). GitHub has no per-pull-request settings for squashing (the
+//! person who merges chooses it) and deleting the branch (a repository setting), so these draft
+//! fields are ignored.
 
 use std::sync::Mutex;
 
@@ -72,6 +73,7 @@ fn pull_request(v: &Value) -> Option<MergeRequest> {
     Some(MergeRequest {
         iid: v.get("number")?.as_u64()?,
         title: s("title"),
+        description: s("body"),
         url: s("html_url"),
         state,
         source_branch: branch("head"),
@@ -307,6 +309,12 @@ impl<H: Host> Forge for GitHub<'_, H> {
         let pr = pull_request(&self.send("PATCH", &format!("{}/pulls/{iid}", self.repo_path()), Some(&body)).await?).ok_or_else(unexpected)?;
         self.with_people(pr, d, false).await
     }
+
+    async fn squash_keeps_description(&self) -> Result<Option<bool>> {
+        let repo = self.send("GET", &self.repo_path(), None).await?;
+        // Only visible with write access. COMMIT_MESSAGES contains the footers of the commits.
+        Ok(repo.get("squash_merge_commit_message").and_then(Value::as_str).map(|m| m != "BLANK"))
+    }
 }
 
 #[cfg(test)]
@@ -373,6 +381,18 @@ mod tests {
         let body = |i: usize| serde_json::from_str::<Value>(seen[i].body.as_deref().unwrap()).unwrap();
         assert_eq!(body(2), json!({"title": "T", "body": "D", "head": "rudi/anna/2026-11-15", "base": "main"}));
         assert_eq!(body(4), json!({"reviewers": ["bob"], "team_reviewers": ["editors"]}));
+    }
+
+    #[test]
+    fn squash_setting() {
+        let keeps = |repo: &str| {
+            let host = FakeHost::default();
+            host.answer("GET https://api.github.com/repos/octo/app", 200, repo);
+            pollster::block_on(GitHub::new(&host, "https://github.com", "octo/app", None).squash_keeps_description()).unwrap()
+        };
+        assert_eq!(keeps(r#"{"squash_merge_commit_message": "PR_BODY"}"#), Some(true));
+        assert_eq!(keeps(r#"{"squash_merge_commit_message": "BLANK"}"#), Some(false));
+        assert_eq!(keeps("{}"), None);
     }
 
     #[test]
