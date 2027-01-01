@@ -404,7 +404,7 @@ fn named_workflows() {
     let st = status_of(&work);
     assert_eq!((workflow_of(&st), st.state), ((None, "develop", None), State::UpToDate));
     assert!(st.warnings.is_empty(), "{:?}", st.warnings);
-    let items = detect(&work).workflows();
+    let items = block_on(detect(&work).workflows());
     let ids: Vec<_> = items.iter().map(|w| (w.id.as_deref(), w.label.as_str(), w.selected)).collect();
     assert_eq!(ids, [(None, "Standard", true), (Some("rc"), "Release 2.4", false)], "hidden ones are not offered");
     assert!(!work.join(".git").join("rudi").exists(), "nothing is written without a choice");
@@ -495,13 +495,100 @@ fn base_branch_without_the_workflow() {
     let st = status_of(&work);
     assert_eq!((workflow_of(&st), st.state), ((Some("rc"), "rc/2.4", None), State::UpToDate));
     assert!(st.warnings.iter().any(|w| w.contains("\"rc\"")), "{:?}", st.warnings);
-    assert!(detect(&work).workflows().iter().any(|w| w.id.as_deref() == Some("rc") && w.selected));
+    assert!(block_on(detect(&work).workflows()).iter().any(|w| w.id.as_deref() == Some("rc") && w.selected));
     // Never commit to the release branch itself.
     let saved = edit_and_save(&work, "# for the release\n");
     assert!(saved.created_branch && saved.branch != "rc/2.4", "{saved:?}");
     assert_eq!(block_on(detect(&work).publish_defaults()).target, "rc/2.4");
     block_on(detect(&work).select_workflow(None)).unwrap();
     assert_eq!(block_on(detect(&work).get_latest(&GetLatestOptions::default())).unwrap().target, "main", "the configuration of this branch");
+}
+
+/// The branches of [`setup_workflows`] with the workflow "translations" in the configuration, and a
+/// program that prefers it.
+fn setup_preferred(tmp: &Path, translations: &str) -> (PathBuf, PathBuf) {
+    let (dev, work) = setup_workflows(tmp, WORKFLOWS);
+    git(&dev, &["branch", "-q", "l10n-base", "rc/2.4"]);
+    git(&dev, &["push", "-q", "origin", "l10n-base"]);
+    std::fs::write(dev.join(".config").join("rudi.toml"), format!("{WORKFLOWS}{translations}")).unwrap();
+    git(&dev, &["commit", "-q", "--allow-empty", "-am", "translations"]);
+    git(&dev, &["push", "-q", "origin", "develop"]);
+    git(&work, &["pull", "-q"]);
+    (dev, work)
+}
+
+const TRANSLATIONS: &str = "[workflows.translations]\nlabel = \"Translations\"\ngit.default_branch = \"l10n-base\"\n";
+
+/// Like `detect`, for a program that prefers the workflow "translations".
+fn detect_preferred(dir: &Path) -> WorkingCopy<NativeHost> {
+    let mut profile = susi();
+    profile.preferred_workflow = Some("translations".into());
+    block_on(WorkingCopy::detect_configured(host(), dir, &profile)).unwrap().expect("configured")
+}
+
+fn selected_of(wf: &WorkingCopy<NativeHost>) -> (Option<String>, String) {
+    let mut items = block_on(wf.workflows()).into_iter().filter(|w| w.selected);
+    let item = items.next().unwrap();
+    assert!(items.next().is_none(), "only one is selected");
+    (item.id, item.base_branch)
+}
+
+#[test]
+fn preferred_workflow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dev, work) = setup_preferred(tmp.path(), TRANSLATIONS);
+    let local = work.join(".git").join("susi").join("local.toml");
+    let status = || block_on(detect_preferred(&work).status(StatusOptions::default())).unwrap();
+    let get = || block_on(detect_preferred(&work).get_latest(&GetLatestOptions::default())).unwrap().target;
+    let translations = (Some("translations".to_string()), "l10n-base".to_string());
+
+    assert_eq!(selected_of(&detect_preferred(&work)), translations);
+    assert_eq!(selected_of(&detect(&work)), (None, "develop".into()), "Rudi prefers nothing");
+    assert!(!local.exists(), "a preference is no choice");
+
+    // Changes that started on develop belong to the standard workflow and can still be saved.
+    std::fs::write(work.join("docs").join("index.md"), "# for develop\n").unwrap();
+    let wf = detect_preferred(&work);
+    let saved = block_on(wf.save(&block_on(wf.save_defaults()))).unwrap();
+    assert!(saved.created_branch && saved.pushed, "{saved:?}");
+    assert_eq!(workflow_of(&status()), (None, "develop", Some(Some("translations"))));
+    std::fs::write(work.join("docs").join("index.md"), "# again\n").unwrap();
+    let wf = detect_preferred(&work);
+    assert_eq!(block_on(wf.save(&block_on(wf.save_defaults()))).unwrap().branch, saved.branch);
+    assert_eq!(block_on(detect_preferred(&work).publish_defaults()).target, "develop");
+
+    // The configuration of l10n-base does not know the workflow yet: it applies all the same.
+    assert_eq!(get(), "l10n-base");
+    assert_eq!(workflow_of(&status()), (Some("translations"), "l10n-base", None));
+    assert_eq!(get(), "l10n-base", "no switching back and forth");
+
+    // The standard workflow chosen on purpose stays chosen.
+    block_on(detect_preferred(&work).select_workflow(None)).unwrap();
+    assert!(std::fs::read_to_string(&local).unwrap().contains("workflow = \"standard\""));
+    assert_eq!(get(), "develop");
+    assert_eq!(get(), "develop");
+    assert_eq!(selected_of(&detect_preferred(&work)), (None, "develop".into()));
+    assert_eq!(workflow_of(&status()), (None, "develop", None));
+
+    // And so does any other one.
+    block_on(detect_preferred(&work).select_workflow(Some("rc"))).unwrap();
+    assert_eq!(selected_of(&detect_preferred(&work)), (Some("rc".into()), "rc/2.4".into()));
+    assert_eq!(get(), "rc/2.4");
+    assert_eq!(workflow_of(&status()), (Some("rc"), "rc/2.4", None));
+}
+
+#[test]
+fn preferred_workflow_missing_or_hidden() {
+    for config in ["", "[workflows.translations]\nhidden = true\ngit.default_branch = \"l10n-base\"\n"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_dev, work) = setup_preferred(tmp.path(), config);
+        let wf = detect_preferred(&work);
+        assert_eq!(selected_of(&wf), (None, "develop".into()));
+        let st = block_on(wf.status(StatusOptions::default())).unwrap();
+        assert_eq!((workflow_of(&st), st.state), ((None, "develop", None), State::UpToDate));
+        assert!(st.warnings.is_empty(), "{:?}", st.warnings);
+        assert_eq!(block_on(wf.get_latest(&GetLatestOptions::default())).unwrap().target, "develop");
+    }
 }
 
 /// Submodules follow to the version the project uses; their newest one is an option.

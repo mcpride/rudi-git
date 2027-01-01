@@ -99,8 +99,8 @@ permissions *Contents* and *Pull requests* (GitHub, fine-grained token).
 ## Using the workflow in your own program
 
 `rudi-git` (workflow, no I/O) and `rudi-git-native` (desktop host) can be used as libraries. A
-`Profile` sets the names of files, folders, environment variables and credentials, the defaults
-and placeholders; messages can be translated; the content can be the files of an open project.
+`Profile` sets the names of files, folders, environment variables and credentials, the defaults,
+placeholders and a preferred workflow; messages can be translated; the content can be the files of an open project.
 See [docs/architecture.md](docs/architecture.md#using-rudi-git-in-another-program).
 
 ## Building

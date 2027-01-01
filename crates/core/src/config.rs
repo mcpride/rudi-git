@@ -306,7 +306,8 @@ pub const SELECTION_KEY: &str = "workflow";
 pub struct Settings {
     pub standard: Config,
     pub named: Vec<NamedWorkflow>,
-    /// Workflow chosen in the working copy file; it may no longer exist.
+    /// Workflow chosen in the working copy file ([`STANDARD`]: the standard one, chosen on purpose;
+    /// `None`: nothing chosen); it may no longer exist.
     pub selected: Option<String>,
     pub files: Files,
 }
@@ -369,7 +370,7 @@ pub async fn load<H: Host>(host: &H, profile: &Profile, user: Option<&Path>, rep
         personal = t;
     }
     let selected = match personal.remove(SELECTION_KEY) {
-        Some(toml::Value::String(id)) => Some(id.trim().to_string()).filter(|id| !id.is_empty() && id != STANDARD),
+        Some(toml::Value::String(id)) => Some(id.trim().to_string()).filter(|id| !id.is_empty()),
         Some(_) => return Err(Error::Config(tf!("{path}: \"workflow\" must be the name of a workflow", path = local.display()))),
         None => None,
     };
@@ -389,8 +390,8 @@ pub async fn load<H: Host>(host: &H, profile: &Profile, user: Option<&Path>, rep
     Ok(Settings { standard, named, selected, files })
 }
 
-/// The working copy file with another chosen workflow (`None`: the standard one); everything
-/// else in it, also comments, stays as it is.
+/// The working copy file with another chosen workflow ([`STANDARD`]: the standard one, `None`:
+/// nothing chosen); everything else in it, also comments, stays as it is.
 pub fn with_selection(text: &str, id: Option<&str>) -> Result<String> {
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| Error::Config(e.to_string()))?;
     match id {
@@ -591,6 +592,10 @@ content.paths = ["i18n"]
         let other = with_selection(&chosen, Some("x")).unwrap();
         assert_eq!(other.matches("workflow").count(), 1);
         assert_eq!(with_selection("workflow = \"rc\"\n", None).unwrap().trim(), "");
+
+        let host = FakeHost::default();
+        host.put("/r/.git/rudi/local.toml", &with_selection(&chosen, Some(STANDARD)).unwrap());
+        assert_eq!(load_settings(&host).unwrap().selected.as_deref(), Some(STANDARD), "chosen on purpose, unlike no choice");
     }
 
     #[test]

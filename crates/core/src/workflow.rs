@@ -311,8 +311,10 @@ pub struct WorkingCopy<H> {
     label: String,
     /// The workflow "get latest version" uses.
     selected: Choice,
-    /// Id of the selection, also when this workflow is no longer configured.
+    /// Id of the selection (`None`: standard), also when this workflow is no longer configured.
     wanted: Option<String>,
+    /// Base branch of workflows without a configured one (`None`: not determined yet).
+    fallback_base: Option<String>,
     /// The workflow was given for this call, not taken from the working copy file.
     requested: bool,
     /// Workflows are in use, so the branches have to be remembered.
@@ -444,6 +446,7 @@ impl<H: Host> WorkingCopy<H> {
             label: standard.label.clone(),
             selected: standard,
             wanted: None,
+            fallback_base: None,
             requested: false,
             several: false,
             root,
@@ -464,15 +467,21 @@ impl<H: Host> WorkingCopy<H> {
             self.check_workflow_id(id)?;
         }
         self.requested = requested.is_some();
-        self.wanted = requested.map(str::to_string).or_else(|| self.settings.selected.clone()).filter(|id| id != STANDARD);
+        let chosen = requested.map(str::to_string).or_else(|| self.settings.selected.clone());
+        self.wanted = chosen.clone().filter(|id| id != STANDARD);
         let mut origins: BTreeMap<String, Origin> = self.read_cache(&self.profile.branch_cache()).await.1;
         self.several = !self.settings.named.is_empty() || self.wanted.is_some() || !origins.is_empty();
         if !self.several {
             return Ok(());
         }
-        let choices = selection::choices(&self.settings, &self.default_branch().await);
+        let fallback = self.default_branch().await;
+        let choices = selection::choices(&self.settings, &fallback);
+        self.fallback_base = Some(fallback);
         let branch = self.git.current_branch().await;
         let origin = branch.as_ref().and_then(|b| origins.remove(b));
+        if chosen.is_none() {
+            self.wanted = self.profile.preferred().and_then(|id| selection::preferred(&self.settings, &choices, id, origin.as_ref()));
+        }
         let Some(selected) = selection::selected(&choices, self.wanted.as_deref(), origin.as_ref()) else { return Ok(()) };
         let active = selection::active(&choices, &selected, branch.as_deref(), origin.as_ref(), self.requested);
         self.default_branch = Mutex::new(None);
@@ -520,27 +529,38 @@ impl<H: Host> WorkingCopy<H> {
     }
 
     /// The workflows to choose from, the standard one first.
-    pub fn workflows(&self) -> Vec<WorkflowItem> {
-        let item = |id: Option<&str>, label: &str, description: &str| WorkflowItem {
+    pub async fn workflows(&self) -> Vec<WorkflowItem> {
+        let fallback = match &self.fallback_base {
+            Some(base) => base.clone(),
+            None => self.default_branch().await,
+        };
+        let item = |id: Option<&str>, label: &str, description: &str, base: &str| WorkflowItem {
             id: id.map(str::to_string),
             label: label.to_string(),
             description: description.to_string(),
+            base_branch: if base.trim().is_empty() { fallback.clone() } else { base.trim().to_string() },
             selected: id == self.wanted.as_deref(),
         };
-        let mut items = vec![item(None, &Choice::standard(&self.settings.standard).label, "")];
+        let mut items = vec![item(None, &Choice::standard(&self.settings.standard).label, "", &self.settings.standard.git.default_branch)];
         items.extend(
-            self.settings.named.iter().map(|n| (n, item(Some(&n.id), &n.label, &n.description))).filter(|(n, i)| !n.hidden || i.selected).map(|(_, i)| i),
+            self.settings
+                .named
+                .iter()
+                .map(|n| (n, item(Some(&n.id), &n.label, &n.description, &n.config.git.default_branch)))
+                .filter(|(n, i)| !n.hidden || i.selected)
+                .map(|(_, i)| i),
         );
         if let Some(id) = &self.wanted
             && !items.iter().any(|i| i.selected)
         {
-            items.push(item(Some(id), id, ""));
+            items.push(item(Some(id), id, "", self.selected.base()));
         }
         items
     }
 
     /// Selects a workflow for this working copy (`None`: the standard one). Only the setting
-    /// changes; "get latest version" then checks out its base branch.
+    /// changes; "get latest version" then checks out its base branch. If the program prefers a
+    /// workflow ([`Profile::preferred_workflow`]), the choice of the standard one is stored as well.
     pub async fn select_workflow(&self, id: Option<&str>) -> Result<()> {
         let id = id.map(str::trim).filter(|id| !id.is_empty() && *id != STANDARD);
         if let Some(id) = id {
@@ -548,6 +568,7 @@ impl<H: Host> WorkingCopy<H> {
         }
         let path = self.git_dir.join(self.profile.local_file_path());
         let old = self.host().read_file(&path).await?.unwrap_or_default();
+        let id = id.or(self.profile.preferred().map(|_| STANDARD));
         let text = config::with_selection(&String::from_utf8_lossy(&old), id)?;
         if text.trim().is_empty() {
             return self.host().remove_file(&path).await;
@@ -1564,7 +1585,7 @@ impl<H: Host> WorkingCopy<H> {
             project: location.map(|(_, p)| p),
             has_token,
             workflow: self.workflow().await,
-            workflows: self.workflows(),
+            workflows: self.workflows().await,
             default_branch: self.default_branch().await,
             user_name: self.user_name().await,
             has_identity,

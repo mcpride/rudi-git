@@ -37,6 +37,9 @@ pub struct WorkflowItem {
     pub id: Option<String>,
     pub label: String,
     pub description: String,
+    /// New branches start here and merge requests go back to it.
+    pub base_branch: String,
+    /// "Get latest version" uses this workflow: chosen by the user, or preferred by the program.
     pub selected: bool,
 }
 
@@ -79,6 +82,17 @@ fn of_origin(choices: &[Choice], origin: &Origin) -> Option<Choice> {
         Some(Choice { label: id.clone(), id: Some(id), config: choices.first()?.config.clone() })
     })?;
     Some(choice.with_base(&origin.base))
+}
+
+/// The program's preferred workflow `id`, for a working copy without a choice of the user: `None` if
+/// it is not configured or hidden. While its own base branch has an older configuration that does
+/// not know it, it still applies there; otherwise "get latest version" would switch back and forth.
+pub(crate) fn preferred(settings: &Settings, choices: &[Choice], id: &str, origin: Option<&Origin>) -> Option<String> {
+    let applies = match settings.named.iter().find(|n| n.id == id) {
+        Some(n) => !n.hidden,
+        None => origin.is_some_and(|o| o.workflow.as_deref() == Some(id) && choices.first().is_some_and(|c| c.base() != o.base)),
+    };
+    applies.then(|| id.to_string())
 }
 
 /// The selected workflow. One that is no longer configured is replaced by the standard workflow,
