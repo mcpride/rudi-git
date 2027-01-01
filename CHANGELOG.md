@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.0](https://github.com/mcpride/rudi-git/compare/v0.8.0...v0.9.0) (2027-01-01)
+
+### Features
+
+* a program can prefer a named workflow ([bfe513c](https://github.com/mcpride/rudi-git/commit/bfe513c721c49590b3950131bb6f7f1ff8cf9c9a))
+
 ## [0.8.0](https://github.com/mcpride/rudi-git/compare/v0.7.0...v0.8.0) (2026-12-20)
 
 ### Features
