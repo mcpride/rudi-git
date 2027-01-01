@@ -268,7 +268,7 @@ pub async fn status<H: Host>(host: H, profile: &Profile, p: StatusParams) -> Out
 }
 
 pub async fn workflows<H: Host>(host: H, profile: &Profile, p: DirParams) -> Outcome<Vec<WorkflowItem>> {
-    with(host, profile, &p.dir, &p.workflow, async |wf| Ok(wf.workflows())).await
+    with(host, profile, &p.dir, &p.workflow, async |wf| Ok(wf.workflows().await)).await
 }
 
 pub async fn select_workflow<H: Host>(host: H, profile: &Profile, p: SelectWorkflowParams) -> Outcome<()> {

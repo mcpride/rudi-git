@@ -164,6 +164,7 @@ repositories, stored tokens and branch names working with these hooks:
 |---|---|
 | Configuration in the same file as Rudi (`.config/rudi.toml`), older places as a fallback | `Profile::config_file`, `Profile::fallback_config_files` |
 | Own file and folder names, environment variable, credential user, backup names, defaults and `init` template | `Profile` ([profile.rs](../crates/core/src/profile.rs)), passed to `WorkingCopy::detect` and every `api` function |
+| A named workflow that applies until the user chooses one, e.g. `translations` | `Profile::preferred_workflow` (see [concept-named-workflows.md](concept-named-workflows.md#for-programs-that-use-the-library-susi)) |
 | Settings of the program in the same file (`[review] build = true`) | unknown keys are kept: `Config::value("review.build")`, `Config::to_toml()` |
 | Content = the files of the open project | `WorkingCopy::set_content_files(paths)` (plus the `content.paths` patterns), `WorkingCopy::content_path(file)` turns a file path into a working copy path |
 | Own placeholders (`{project}`) in branch pattern, commit message, title | `WorkingCopy::set_var("project", …)` |
@@ -179,6 +180,7 @@ profile.git_dir_name = "susi".into();
 profile.local_file = "workflow.local.toml".into();
 profile.token_env = "SUSI_FORGE_TOKEN".into();
 profile.credential_user = "susi-token".into();
+profile.preferred_workflow = Some("translations".into());
 profile.defaults.git.branch_pattern = "l10n/{project}/{user}".into();
 
 if let Some(mut wf) = block_on(WorkingCopy::detect_configured(NativeHost::new(true), &project_dir, &profile))? {

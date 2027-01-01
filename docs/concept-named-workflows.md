@@ -69,7 +69,8 @@ content.paths = ["i18n"]
 ## Selecting a workflow
 
 - **Per working copy.** The selection is stored in the working copy file
-  (`workflow = "rc"`). Without a selection, the standard workflow applies.
+  (`workflow = "rc"`). Without a selection, the standard workflow applies, or the one the program
+  prefers (see [below](#for-programs-that-use-the-library-susi)); Rudi prefers none.
 - **The branch tells the workflow.** On a personal branch, the merge request has to go back to
   the base branch the branch was created from. The workflow is therefore remembered with the
   branch (in the git directory, like the merge request cache) and shown with the status, even
@@ -95,8 +96,8 @@ content.paths = ["i18n"]
 
 ## API and front ends
 
-- New method `workflows` → `[{ id, label, description, selected }]` (the standard workflow with
-  `id: null`), and `select_workflow { dir, id }` (`null` = back to the standard workflow).
+- New method `workflows` → `[{ id, label, description, base_branch, selected }]` (the standard workflow
+  with `id: null`), and `select_workflow { dir, id }` (`null` = back to the standard workflow).
 - The other methods take an optional `workflow` parameter that overrides the selection for one
   call (CLI: `rudi-cli --workflow rc get`). Saving and asking for a review are refused when the
   current branch belongs to another workflow.
@@ -113,6 +114,21 @@ content.paths = ["i18n"]
 
 A `Profile` can bring named workflows in its defaults (e.g. "Translations"). The repository can
 override them or add more. Placeholders of the program (`{project}`) work in every workflow.
+
+`Profile::preferred_workflow` names the workflow that applies until the user chooses one (Susi:
+`translations`). So the order is:
+
+1. the workflow the user chose for this working copy,
+2. the preferred workflow, if it is configured and not hidden,
+3. the standard workflow.
+
+- With a preferred workflow, choosing the standard one is a choice, too. It is stored as
+  `workflow = "standard"`; without the key, nothing was chosen.
+- A preferred workflow that is missing or hidden is no mistake: there is no warning.
+- It only replaces a missing selection. Branches keep their workflow as described above, so changes
+  that started in the standard workflow can still be saved.
+- On its own base branch it also applies when the configuration there does not know it yet.
+  Otherwise "get latest version" would switch back and forth between the two base branches.
 
 ## Decisions
 

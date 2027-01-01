@@ -14,6 +14,7 @@
 //! susi.credential_user = "susi-token".into();
 //! susi.backup_prefix = "susi backup".into();
 //! susi.backup_refs = "refs/susi/backup".into();
+//! susi.preferred_workflow = Some("translations".into());
 //! susi.defaults.git.branch_pattern = "l10n/{user}/{date}".into();
 //! assert_eq!(susi.repo_files(), [".config/rudi.toml", ".susi/workflow.toml"]);
 //! ```
@@ -42,6 +43,10 @@ pub struct Profile {
     pub backup_prefix: String,
     /// Namespace of the backup refs of local commits (`refs/rudi/backup`).
     pub backup_refs: String,
+    /// Id of the named workflow that applies when the user has not chosen one, e.g. `translations`
+    /// (`None`: the standard workflow). If it is not configured, or hidden, the standard workflow
+    /// applies.
+    pub preferred_workflow: Option<String>,
     /// Settings that no configuration file sets.
     pub defaults: Config,
     /// Content of the repository configuration written by `init`.
@@ -61,9 +66,15 @@ impl Profile {
             credential_user: "rudi-token".into(),
             backup_prefix: "rudi backup".into(),
             backup_refs: "refs/rudi/backup".into(),
+            preferred_workflow: None,
             defaults: Config::default(),
             template: config::TEMPLATE.into(),
         }
+    }
+
+    /// Id of the preferred named workflow, `None` for the standard workflow.
+    pub(crate) fn preferred(&self) -> Option<&str> {
+        self.preferred_workflow.as_deref().map(str::trim).filter(|id| !id.is_empty() && *id != config::STANDARD)
     }
 
     /// Places of the repository configuration relative to the working copy root, in the order
